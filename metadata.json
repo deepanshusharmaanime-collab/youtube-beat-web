@@ -1,0 +1,6 @@
+{
+  "name": "AutoBeat Studio",
+  "description": "Control room to design, preview, and configure automated Avee-Player-style music visualizers rendered daily via headless Puppeteer and FFmpeg for YouTube.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
