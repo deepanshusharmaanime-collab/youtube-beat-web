@@ -1,0 +1,10 @@
+{
+  "name": "autobeat-automation",
+  "version": "1.0.0",
+  "type": "module",
+  "dependencies": {
+    "@supabase/supabase-js": "^2.49.1",
+    "googleapis": "^144.0.0",
+    "puppeteer": "^23.11.1"
+  }
+}
