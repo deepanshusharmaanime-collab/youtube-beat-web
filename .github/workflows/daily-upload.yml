@@ -3,7 +3,7 @@ name: Daily AutoBeat YouTube Upload
 on:
   schedule:
     # Roz shaam 7:00 PM IST = 13:30 UTC
-    - cron: '30 13 * * *'
+    - cron: '17 13 * * *'
   workflow_dispatch:
     inputs:
       privacy:
