@@ -47,8 +47,8 @@ function normalizeConfig(raw = {}) {
     logoUrl: raw.logoUrl || raw.centerLogoUrl || raw.logoImage || raw.assets?.logo || '',
     channelName: raw.channelName || raw.brandName || raw.subtitle || 'Nyxora Beats',
     sensitivity: Number(raw.sensitivity ?? raw.bassSensitivity ?? 1.35),
-    bassBoost: raw.bassBoost !== false, // default ON
-    bassGainDb: Number(raw.bassGainDb ?? 7), // +7 dB punchy Phonk bass
+    bassBoost: raw.bassBoost !== false,
+    bassGainDb: Number(raw.bassGainDb ?? 7),
     descriptionFooter:
       raw.youtubeDescription ||
       raw.description ||
@@ -98,14 +98,20 @@ function processAudio(inputPath, outputPath, cfg) {
   }
   const gain = Math.max(0, Math.min(14, cfg.bassGainDb || 7));
   console.log(`Applying Phonk Bass Boost (+${gain} dB)...`);
-  execFileSync('ffmpeg', [
-    '-y',
-    '-i', inputPath,
-    '-af', `bass=g=${gain}:f=100:w=0.6,alimiter=limit=0.95`,
-    '-c:a', 'aac',
-    '-b:a', '192k',
-    outputPath,
-  ], { stdio: 'ignore' });
+  try {
+    execFileSync('ffmpeg', [
+      '-y',
+      '-i', inputPath,
+      '-vn',
+      '-af', `bass=g=${gain}:f=100,alimiter=limit=0.95`,
+      '-ar', '44100',
+      '-ac', '2',
+      outputPath,
+    ], { stdio: 'pipe' });
+  } catch (e) {
+    console.warn('Bass boost skipped, using original audio:', e.stderr?.toString().slice(-300));
+    fs.copyFileSync(inputPath, outputPath);
+  }
 }
 
 function getAudioDuration(filePath) {
@@ -641,19 +647,16 @@ async function main() {
     const cleanTitle = path.parse(audioFile.name).name.replace(/[_-]+/g, ' ').trim();
     const ext = path.extname(audioFile.name) || '.mp3';
     const rawAudio = path.join(TMP_DIR, `raw${ext}`);
-    const boostedAudio = path.join(TMP_DIR, 'boosted.m4a');
+    const boostedAudio = path.join(TMP_DIR, 'boosted.wav');
     const localVideo = path.join(TMP_DIR, 'output.mp4');
 
     console.log(`Downloading from Drive: ${audioFile.name}`);
     await downloadDriveFile(audioFile.id, rawAudio);
 
-    // Step 2: Auto Phonk Bass Boost
     processAudio(rawAudio, boostedAudio, cfg);
 
-    // Step 3: Render Video with active template
     const duration = await renderVideo(boostedAudio, localVideo, cfg, cleanTitle);
 
-    // Step 4: Upload to YouTube
     const isShort = cfg.aspectRatio === '9:16' && duration <= 60;
     const ytTitle = isShort ? `${cleanTitle} #Shorts` : cleanTitle;
     console.log(`Uploading to YouTube (${YOUTUBE_PRIVACY}): ${ytTitle}`);
@@ -680,7 +683,6 @@ async function main() {
     const youtubeUrl = `https://youtu.be/${videoId}`;
     console.log(`Uploaded successfully: ${youtubeUrl}`);
 
-    // Step 5: Move to Music-Done & log to Supabase
     await drive.files.update({
       fileId: audioFile.id,
       addParents: DRIVE_DONE_FOLDER_ID,
