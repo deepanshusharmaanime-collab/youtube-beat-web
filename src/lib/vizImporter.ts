@@ -1,5 +1,6 @@
 import JSZip from 'jszip';
 import type {
+  CustomVizBgTintStyle,
   CustomVizBlendMode,
   CustomVizOverlayRole,
   CustomVizParticleType,
@@ -383,6 +384,12 @@ const VALID_PARTICLES: readonly CustomVizParticleType[] = [
   'none',
 ];
 
+const VALID_BG_TINT_STYLES: readonly CustomVizBgTintStyle[] = [
+  'color-grade',
+  'grayscale-tint',
+  'none',
+];
+
 function sanitizeHex(value: unknown, fallback: string): string {
   if (typeof value !== 'string') {
     return fallback;
@@ -395,6 +402,23 @@ function sanitizeHex(value: unknown, fallback: string): string {
     return `#${trimmed.toLowerCase()}`;
   }
   return fallback;
+}
+
+function sanitizeNullableHex(value: unknown): string | null {
+  if (typeof value !== 'string') {
+    return null;
+  }
+  const trimmed = value.trim();
+  if (!trimmed || trimmed.toLowerCase() === 'null' || trimmed.toLowerCase() === 'none') {
+    return null;
+  }
+  if (/^#[0-9a-fA-F]{6}$/.test(trimmed)) {
+    return trimmed.toLowerCase();
+  }
+  if (/^[0-9a-fA-F]{6}$/.test(trimmed)) {
+    return `#${trimmed.toLowerCase()}`;
+  }
+  return null;
 }
 
 function clampFloat(value: unknown, min: number, max: number, fallback: number): number {
@@ -510,22 +534,54 @@ export function sanitizeVizAnalysis(
       ? record.templateName.trim().slice(0, 60)
       : `${baseName} Clone`;
 
+  const waveOuterGlowColor = sanitizeHex(
+    record.waveOuterGlowColor,
+    sanitizeHex(record.glowColor, sanitizeHex(record.primaryColor, '#4f6bff'))
+  );
+  const glowColor = sanitizeHex(record.glowColor, waveOuterGlowColor);
+  const primaryColor = sanitizeHex(record.primaryColor, waveOuterGlowColor);
+  const secondaryColor = sanitizeHex(record.secondaryColor, '#1e293b');
+  const waveCoreColor = sanitizeHex(record.waveCoreColor, '#ffffff');
+  const logoGlowColor = sanitizeHex(record.logoGlowColor, glowColor);
+  const centerFlareColor = sanitizeNullableHex(record.centerFlareColor);
+  const bgTintColor = sanitizeHex(record.bgTintColor, '#1e293b');
+
+  const bgTintStyle: CustomVizBgTintStyle =
+    typeof record.bgTintStyle === 'string' &&
+    VALID_BG_TINT_STYLES.includes(record.bgTintStyle as CustomVizBgTintStyle)
+      ? (record.bgTintStyle as CustomVizBgTintStyle)
+      : record.bgGrayscaleTint === false
+      ? 'none'
+      : 'color-grade';
+
+  const bgTintStrength = clampFloat(
+    record.bgTintStrength,
+    0,
+    1,
+    bgTintStyle === 'none' ? 0 : 0.72
+  );
+
   return {
     templateName,
     backgroundFile,
     logoFile,
     overlayFiles,
-    primaryColor: sanitizeHex(record.primaryColor, '#c084fc'),
-    secondaryColor: sanitizeHex(record.secondaryColor, '#7e22ce'),
-    glowColor: sanitizeHex(record.glowColor, '#a855f7'),
-    bgTintColor: sanitizeHex(record.bgTintColor, '#6b21a8'),
-    bgGrayscaleTint:
-      typeof record.bgGrayscaleTint === 'boolean' ? record.bgGrayscaleTint : true,
+    primaryColor,
+    secondaryColor,
+    glowColor,
+    bgTintColor,
+    bgTintStrength,
+    bgTintStyle,
+    bgGrayscaleTint: bgTintStyle === 'grayscale-tint',
+    waveCoreColor,
+    waveOuterGlowColor,
+    centerFlareColor,
+    logoGlowColor,
     spectrumStyle,
     spectrumConfig: {
       mirrored: typeof specObj.mirrored === 'boolean' ? specObj.mirrored : true,
       lineWidth: Math.round(clampFloat(specObj.lineWidth, 2, 32, 12)),
-      glowIntensity: Math.round(clampFloat(specObj.glowIntensity, 0, 80, 35)),
+      glowIntensity: Math.round(clampFloat(specObj.glowIntensity, 0, 80, 48)),
       barCount: Math.round(clampFloat(specObj.barCount, 16, 96, 48)),
       hasInnerRing: typeof specObj.hasInnerRing === 'boolean' ? specObj.hasInnerRing : true,
       wingIntensity: clampFloat(specObj.wingIntensity, 0.2, 2.0, 1.0),
@@ -547,15 +603,23 @@ function stripMarkdownFences(text: string): string {
 }
 
 const SYSTEM_PROMPT = `You are an expert Avee Player music visualizer reverse-engineer.
-Analyze the summarized Avee Player scene.json, all extracted image thumbnails (labeled by exact zip filename), and the optional reference screenshot.
+Analyze the uploaded Reference Screenshot pixel-by-pixel, the summarized Avee Player scene.json, and all extracted image thumbnails (labeled by exact zip filename).
+Do NOT default to purple. Extract the ACTUAL colors visible in the screenshot separately for:
+  1. bgTintColor (e.g., deep crimson/red #c81e1e if the background has a red/warm color grade) and bgTintStrength (0.0 to 1.0).
+  2. bgTintStyle: "color-grade" (preserves dark shadows & adds rich colored midtones/highlights like Avee Player), "grayscale-tint", or "none".
+  3. waveCoreColor (usually bright white #ffffff if the inner stroke is white-hot).
+  4. waveOuterGlowColor (the exact outer neon bloom color around the wave, e.g., electric blue/indigo #4f6bff or #6366f1, NOT purple unless actually purple).
+  5. centerFlareColor (hex or null — if there is a warm orange/red/cyan light flare or glowing logo rim inside/near the center circle, extract it).
+  6. logoGlowColor (tint/glow color for the center emblem if the reference logo is tinted).
+
 Return STRICT JSON matching EXACTLY this schema (no markdown fences, no commentary):
 {
-  "templateName": "string",
-  "backgroundFile": "exact_zip_filename_or_null",
-  "logoFile": "exact_zip_filename_or_null",
+  "templateName": "<descriptive_name>",
+  "backgroundFile": "<exact_zip_filename_or_null>",
+  "logoFile": "<exact_zip_filename_or_null>",
   "overlayFiles": [
     {
-      "filename": "exact_zip_filename",
+      "filename": "<exact_zip_filename>",
       "role": "ring_glow | frame | corner_fx | floating_icon | texture",
       "x": 0.5,
       "y": 0.46,
@@ -565,16 +629,21 @@ Return STRICT JSON matching EXACTLY this schema (no markdown fences, no commenta
       "beatReactive": true
     }
   ],
-  "primaryColor": "#c084fc",
-  "secondaryColor": "#7e22ce",
-  "glowColor": "#a855f7",
-  "bgTintColor": "#6b21a8",
-  "bgGrayscaleTint": true,
+  "primaryColor": "<exact_hex_from_reference>",
+  "secondaryColor": "<exact_hex_from_reference>",
+  "glowColor": "<exact_hex_from_reference>",
+  "bgTintColor": "<exact_hex_from_reference>",
+  "bgTintStrength": 0.75,
+  "bgTintStyle": "color-grade | grayscale-tint | none",
+  "waveCoreColor": "<exact_hex_from_reference>",
+  "waveOuterGlowColor": "<exact_hex_from_reference>",
+  "centerFlareColor": "<exact_hex_from_reference_or_null>",
+  "logoGlowColor": "<exact_hex_from_reference>",
   "spectrumStyle": "phonk-wings | neon-ring | dual-bars | mirror-wave",
   "spectrumConfig": {
     "mirrored": true,
-    "lineWidth": 12,
-    "glowIntensity": 35,
+    "lineWidth": 14,
+    "glowIntensity": 48,
     "barCount": 48,
     "hasInnerRing": true,
     "wingIntensity": 1.0
@@ -591,8 +660,9 @@ Rules:
 - Pick the widest/atmospheric backdrop image as backgroundFile (or null if none).
 - Pick the central circular emblem/character/icon as logoFile (or null if none).
 - Put ring glows, frames, flares, textures, or floating symbols in overlayFiles.
-- Match the dominant colors and style accurately (use "phonk-wings" for wing/butterfly/symmetrical phonk waves, "neon-ring" for circular spectrums, "dual-bars" for mirrored bars, "mirror-wave" for horizontal mirrored waves).
-- Use hex colors in #rrggbb format.`;
+- Match the dominant colors from the Reference Screenshot pixel-by-pixel — NEVER copy placeholder names or invent purple hues when the screenshot shows red, blue, cyan, orange, green, or white.
+- Choose "phonk-wings" for symmetrical multi-lobe phonk waves wrapping the center circle, "neon-ring" for circular spectrums, "dual-bars" for mirrored bars, "mirror-wave" for horizontal mirrored waves.
+- Return all non-null colors in lowercase #rrggbb format.`;
 
 interface GeminiPart {
   text?: string;
@@ -649,7 +719,7 @@ export async function analyzeVizWithGemini(
   if (referenceScreenshot) {
     const refThumb = await createReferenceThumbnail(referenceScreenshot);
     parts.push({
-      text: 'Reference Screenshot (target visual look to replicate as closely as possible):',
+      text: 'Reference Screenshot (AUTHORITATIVE color & layout reference — inspect pixel-by-pixel for bgTintColor, waveOuterGlowColor, waveCoreColor, centerFlareColor, and logoGlowColor):',
     });
     parts.push({
       inline_data: {

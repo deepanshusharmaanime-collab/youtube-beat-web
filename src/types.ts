@@ -33,6 +33,8 @@ export type CustomVizSpectrumStyle =
 
 export type CustomVizParticleType = 'sparks' | 'orbs' | 'embers' | 'none';
 
+export type CustomVizBgTintStyle = 'color-grade' | 'grayscale-tint' | 'none';
+
 export interface CustomVizOverlay {
   filename: string;
   url: string | null;
@@ -64,7 +66,13 @@ export interface CustomVizEffects {
 export interface CustomVizConfig {
   templateName: string;
   bgTintColor: string;
+  bgTintStrength: number;
+  bgTintStyle: CustomVizBgTintStyle;
   bgGrayscaleTint: boolean;
+  waveCoreColor: string;
+  waveOuterGlowColor: string;
+  centerFlareColor: string | null;
+  logoGlowColor: string;
   spectrumStyle: CustomVizSpectrumStyle;
   spectrumConfig: CustomVizSpectrumConfig;
   effects: CustomVizEffects;
@@ -91,7 +99,13 @@ export interface VizAnalysisResult {
   secondaryColor: string;
   glowColor: string;
   bgTintColor: string;
+  bgTintStrength: number;
+  bgTintStyle: CustomVizBgTintStyle;
   bgGrayscaleTint: boolean;
+  waveCoreColor: string;
+  waveOuterGlowColor: string;
+  centerFlareColor: string | null;
+  logoGlowColor: string;
   spectrumStyle: CustomVizSpectrumStyle;
   spectrumConfig: CustomVizSpectrumConfig;
   effects: CustomVizEffects;

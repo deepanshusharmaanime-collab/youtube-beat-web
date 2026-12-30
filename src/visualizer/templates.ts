@@ -1083,94 +1083,207 @@ function drawCustomOverlayLayer(
   }
 }
 
+function traceClosedSmoothPolar(
+  ctx: CanvasRenderingContext2D,
+  ptsX: Float32Array,
+  ptsY: Float32Array
+): void {
+  const n = ptsX.length;
+  if (n < 3) {
+    return;
+  }
+  ctx.beginPath();
+  ctx.moveTo((ptsX[n - 1] + ptsX[0]) * 0.5, (ptsY[n - 1] + ptsY[0]) * 0.5);
+  for (let i = 0; i < n; i += 1) {
+    const next = (i + 1) % n;
+    const mx = (ptsX[i] + ptsX[next]) * 0.5;
+    const my = (ptsY[i] + ptsY[next]) * 0.5;
+    ctx.quadraticCurveTo(ptsX[i], ptsY[i], mx, my);
+  }
+  ctx.closePath();
+}
+
+function buildPhonkLobePoints(
+  cx: number,
+  cy: number,
+  baseRadius: number,
+  maxExtend: number,
+  time: number,
+  bass: number,
+  spectrum: Float32Array,
+  lobeScale: number,
+  halfSteps: number
+): { x: Float32Array; y: Float32Array } {
+  const total = halfSteps * 2;
+  const rawR = new Float32Array(total);
+  const specLen = spectrum.length;
+
+  for (let i = 0; i < halfSteps; i += 1) {
+    // u runs smoothly from 0 (top 12 o'clock) to 1 (bottom 6 o'clock)
+    const u = i / halfSteps;
+    const gauss = (center: number, sigma: number) => {
+      const d = (u - center) / sigma;
+      return Math.exp(-d * d * 0.5);
+    };
+
+    // Sculpted chunky Avee silhouette:
+    // - Large smooth rounded upper-side lobe (~1:30 / 10:30)
+    // - Smooth wide mid-side swell (~3:00 / 9:00) keeping shape chunky & continuous
+    // - Smaller rounded lower-corner lobe (~4:45 / 7:15)
+    const upperLobe = gauss(0.25, 0.145);
+    const sideSwell = gauss(0.54, 0.175);
+    const lowerLobe = gauss(0.80, 0.125);
+
+    const specIdx = Math.min(specLen - 1, Math.floor(u * specLen * 0.72));
+    const specVal = clamp(spectrum[specIdx] ?? 0, 0, 1);
+    const idlePulse = 0.08 * Math.sin(time * 2.1 + u * Math.PI * 3.0);
+
+    // Strong base lobe thickness even at idle + heavy bass bounce on upper & lower lobes
+    const baseShape = upperLobe * 0.64 + sideSwell * 0.34 + lowerLobe * 0.44;
+    const audioBoost =
+      (upperLobe * 0.48 + lowerLobe * 0.38 + sideSwell * 0.22) * (bass * 1.15) +
+      (0.18 + baseShape * 0.42) * specVal +
+      (upperLobe * 0.14 + lowerLobe * 0.1) * idlePulse;
+
+    const r = baseRadius + Math.max(0.06, baseShape + audioBoost) * maxExtend * lobeScale;
+
+    // Right half: top (-PI/2) down through right (0) to bottom (+PI/2)
+    rawR[i] = r;
+    // Left half mirrored smoothly: bottom (+PI/2) up through left (PI) to top (+3*PI/2)
+    const mirrorIdx = total - 1 - i;
+    rawR[mirrorIdx] = r;
+  }
+
+  // Gentle circular smoothing pass so every lobe stays silky round with zero kinks
+  const smoothR = new Float32Array(total);
+  for (let i = 0; i < total; i += 1) {
+    const prev2 = rawR[(i - 2 + total) % total];
+    const prev1 = rawR[(i - 1 + total) % total];
+    const curr = rawR[i];
+    const next1 = rawR[(i + 1) % total];
+    const next2 = rawR[(i + 2) % total];
+    smoothR[i] = prev2 * 0.1 + prev1 * 0.22 + curr * 0.36 + next1 * 0.22 + next2 * 0.1;
+  }
+
+  const ptsX = new Float32Array(total);
+  const ptsY = new Float32Array(total);
+  for (let i = 0; i < total; i += 1) {
+    const angle = -Math.PI * 0.5 + (i / total) * TWO_PI;
+    ptsX[i] = cx + Math.cos(angle) * smoothR[i];
+    ptsY[i] = cy + Math.sin(angle) * smoothR[i];
+  }
+  return { x: ptsX, y: ptsY };
+}
+
 function drawPhonkWingsSpectrum(
   ctx: CanvasRenderingContext2D,
   cx: number,
   cy: number,
-  width: number,
+  logoRadius: number,
   minDim: number,
+  time: number,
   bass: number,
   spectrum: Float32Array,
-  primary: Rgb,
+  waveCore: Rgb,
+  waveOuterGlow: Rgb,
   secondary: Rgb,
-  glow: Rgb,
-  lineWidth: number,
-  glowBlur: number,
   wingIntensity: number
 ): void {
-  const halfSpan = width * 0.48;
-  const maxAmp = minDim * 0.25 * clamp(wingIntensity, 0.2, 2.0);
-  const sampleCount = 24;
+  const intensity = clamp(wingIntensity, 0.4, 1.85);
+  const blurScale = clamp(minDim / 720, 0.85, 1.45);
+  const halfSteps = 44;
 
-  const traceWing = (dir: -1 | 1, signY: -1 | 1) => {
-    const ptsX = new Float32Array(sampleCount + 1);
-    const ptsY = new Float32Array(sampleCount + 1);
-    for (let i = 0; i <= sampleCount; i += 1) {
-      const t = i / sampleCount;
-      const specIdx = Math.min(spectrum.length - 1, Math.floor(t * (spectrum.length * 0.7)));
-      const val = clamp(spectrum[specIdx], 0, 1);
-      // Iconic sweeping wing envelope tapering near center and far edge
-      const envelope = Math.sin(Math.pow(t, 0.78) * Math.PI);
-      const lift = (0.14 + val * 0.92 + bass * 0.24 * (1 - t * 0.6)) * envelope;
-      ptsX[i] = cx + dir * (minDim * 0.09 + t * (halfSpan - minDim * 0.09));
-      ptsY[i] = cy + signY * lift * maxAmp;
-    }
+  // Slightly wider base radius so lobes wrap cleanly around the center circle
+  const outerBaseR = logoRadius * 1.18;
+  const outerExtend = minDim * 0.215 * intensity;
+  const outerPts = buildPhonkLobePoints(
+    cx,
+    cy,
+    outerBaseR,
+    outerExtend,
+    time,
+    bass,
+    spectrum,
+    1.0,
+    halfSteps
+  );
 
-    ctx.beginPath();
-    ctx.moveTo(cx + dir * minDim * 0.09, cy);
-    for (let i = 0; i < sampleCount; i += 1) {
-      const mx = (ptsX[i] + ptsX[i + 1]) * 0.5;
-      const my = (ptsY[i] + ptsY[i + 1]) * 0.5;
-      ctx.quadraticCurveTo(ptsX[i], ptsY[i], mx, my);
-    }
-    ctx.lineTo(ptsX[sampleCount], cy);
-  };
+  // Distinct parallel inner contour sitting neatly between the logo and outer wave
+  const innerBaseR = logoRadius * 1.07;
+  const innerExtend = outerExtend * 0.46;
+  const innerPts = buildPhonkLobePoints(
+    cx,
+    cy,
+    innerBaseR,
+    innerExtend,
+    time * 1.05 + 0.35,
+    bass * 0.85,
+    spectrum,
+    1.0,
+    halfSteps
+  );
 
-  for (const dir of [-1, 1] as const) {
-    // Dark inner fill for crisp Avee contrast
-    ctx.save();
-    ctx.beginPath();
-    traceWing(dir, -1);
-    for (let i = sampleCount; i >= 0; i -= 1) {
-      const t = i / sampleCount;
-      const specIdx = Math.min(spectrum.length - 1, Math.floor(t * (spectrum.length * 0.7)));
-      const val = clamp(spectrum[specIdx], 0, 1);
-      const envelope = Math.sin(Math.pow(t, 0.78) * Math.PI);
-      const lift = (0.14 + val * 0.92 + bass * 0.24 * (1 - t * 0.6)) * envelope;
-      const x = cx + dir * (minDim * 0.09 + t * (halfSpan - minDim * 0.09));
-      const y = cy + lift * maxAmp;
-      ctx.lineTo(x, y);
-    }
-    ctx.closePath();
-    const fillGrad = ctx.createLinearGradient(cx, cy - maxAmp, cx, cy + maxAmp);
-    fillGrad.addColorStop(0, rgba(secondary, 0.32));
-    fillGrad.addColorStop(0.5, 'rgba(6, 3, 14, 0.72)');
-    fillGrad.addColorStop(1, rgba(secondary, 0.32));
-    ctx.fillStyle = fillGrad;
-    ctx.fill();
-    ctx.restore();
+  // Pass 1: Dark filled silhouette behind the wave for crisp Avee contrast
+  ctx.save();
+  traceClosedSmoothPolar(ctx, outerPts.x, outerPts.y);
+  const silGrad = ctx.createRadialGradient(
+    cx,
+    cy,
+    logoRadius * 0.85,
+    cx,
+    cy,
+    outerBaseR + outerExtend * 1.05
+  );
+  silGrad.addColorStop(0, 'rgba(3, 5, 12, 0.92)');
+  silGrad.addColorStop(0.7, rgba(mixRgb(secondary, { r: 6, g: 8, b: 18 }, 0.72), 0.78));
+  silGrad.addColorStop(1, rgba(waveOuterGlow, 0.24));
+  ctx.fillStyle = silGrad;
+  ctx.fill();
+  ctx.restore();
 
-    for (const signY of [-1, 1] as const) {
-      // Outer neon glow stroke
-      ctx.save();
-      ctx.lineCap = 'round';
-      ctx.lineJoin = 'round';
-      traceWing(dir, signY);
-      ctx.strokeStyle = rgba(primary, 0.92);
-      ctx.lineWidth = lineWidth;
-      ctx.shadowColor = rgba(glow, 0.95);
-      ctx.shadowBlur = glowBlur;
-      ctx.stroke();
+  // Pass 2: Heavy wide outer neon bloom
+  ctx.save();
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+  traceClosedSmoothPolar(ctx, outerPts.x, outerPts.y);
+  ctx.strokeStyle = rgba(waveOuterGlow, 0.78);
+  ctx.lineWidth = Math.max(8, minDim * 0.036);
+  ctx.shadowColor = rgba(waveOuterGlow, 0.95);
+  ctx.shadowBlur = 55 * blurScale;
+  ctx.stroke();
 
-      // Crisp bright white inner core
-      ctx.strokeStyle = 'rgba(255, 255, 255, 0.95)';
-      ctx.lineWidth = Math.max(1.5, lineWidth * 0.28);
-      ctx.shadowColor = 'rgba(255, 255, 255, 0.9)';
-      ctx.shadowBlur = Math.max(3, glowBlur * 0.3);
-      ctx.stroke();
-      ctx.restore();
-    }
-  }
+  // Pass 3: Mid neon bloom pass
+  ctx.strokeStyle = rgba(waveOuterGlow, 0.96);
+  ctx.lineWidth = Math.max(5, minDim * 0.022);
+  ctx.shadowColor = rgba(waveOuterGlow, 1);
+  ctx.shadowBlur = 28 * blurScale;
+  ctx.stroke();
+
+  // Pass 4: Thick pure white-hot core pass
+  ctx.strokeStyle = rgba(waveCore, 0.98);
+  ctx.lineWidth = Math.max(3, minDim * 0.013);
+  ctx.shadowColor = rgba(waveCore, 0.95);
+  ctx.shadowBlur = 12 * blurScale;
+  ctx.stroke();
+  ctx.restore();
+
+  // Pass 5: Parallel inner glowing wave contour
+  ctx.save();
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+  traceClosedSmoothPolar(ctx, innerPts.x, innerPts.y);
+  ctx.strokeStyle = rgba(waveOuterGlow, 0.85);
+  ctx.lineWidth = Math.max(4, minDim * 0.016);
+  ctx.shadowColor = rgba(waveOuterGlow, 0.95);
+  ctx.shadowBlur = 22 * blurScale;
+  ctx.stroke();
+
+  ctx.strokeStyle = rgba(waveCore, 0.92);
+  ctx.lineWidth = Math.max(2, minDim * 0.0068);
+  ctx.shadowColor = rgba(waveCore, 0.9);
+  ctx.shadowBlur = 8 * blurScale;
+  ctx.stroke();
+  ctx.restore();
 }
 
 function drawPlaystationOrbs(
@@ -1257,10 +1370,21 @@ function renderCustomViz(ctx: CanvasRenderingContext2D, s: RenderState): void {
   const minDim = Math.min(width, height);
   const cx = width * 0.5;
   const cy = height * 0.46;
-  const primary = hexToRgb(config.primaryColor || '#c084fc');
-  const secondary = hexToRgb(config.secondaryColor || '#7e22ce');
-  const glow = hexToRgb(config.glowColor || '#a855f7');
-  const bgTint = hexToRgb(cv.bgTintColor || '#6b21a8');
+  const waveOuterGlow = hexToRgb(cv.waveOuterGlowColor || config.glowColor || '#4f6bff');
+  const waveCore = hexToRgb(cv.waveCoreColor || '#ffffff');
+  const logoGlow = hexToRgb(cv.logoGlowColor || config.glowColor || '#4f6bff');
+  const primary = hexToRgb(config.primaryColor || cv.waveOuterGlowColor || '#4f6bff');
+  const secondary = hexToRgb(config.secondaryColor || '#1e293b');
+  const glow = waveOuterGlow;
+  const bgTint = hexToRgb(cv.bgTintColor || '#1e293b');
+  const bgTintStrength = clamp(
+    typeof cv.bgTintStrength === 'number' && Number.isFinite(cv.bgTintStrength)
+      ? cv.bgTintStrength
+      : 0.72,
+    0,
+    1
+  );
+  const bgTintStyle = cv.bgTintStyle ?? (cv.bgGrayscaleTint ? 'grayscale-tint' : 'color-grade');
   const cs = getCustomVizScratch(s.scratch);
 
   const shakeAmount = (config.shakeIntensity / 100) * (cv.effects.bassShake / 100 + 0.35);
@@ -1284,35 +1408,81 @@ function renderCustomViz(ctx: CanvasRenderingContext2D, s: RenderState): void {
   ctx.rotate(cs.shakeRot);
   ctx.translate(-width * 0.5, -height * 0.5);
 
-  // 1. Background with optional grayscale + tint color multiply/screen
+  // 1. Background with cinematic color-grade, grayscale+tint, or clean raw backdrop
   const bgSource =
-    (cv.bgGrayscaleTint ? assets.grayBackground : undefined) ??
-    assets.rawBackground ??
-    assets.background;
+    bgTintStyle === 'grayscale-tint'
+      ? assets.grayBackground ?? assets.rawBackground ?? assets.background
+      : assets.rawBackground ?? assets.background;
   const bgScale = 1.05 + bass * 0.06;
 
   if (bgSource) {
-    drawCoverImage(ctx, bgSource, width, height, bgScale);
-    if (cv.bgGrayscaleTint) {
+    if (bgTintStyle === 'color-grade' || (bgTintStyle !== 'grayscale-tint' && bgTintStrength > 0)) {
       ctx.save();
-      ctx.globalCompositeOperation = 'multiply';
-      ctx.fillStyle = rgba(bgTint, 0.72);
-      ctx.fillRect(-width * 0.1, -height * 0.1, width * 1.2, height * 1.2);
+      if ('filter' in ctx) {
+        ctx.filter = 'contrast(1.2) saturate(1.15) brightness(0.72)';
+      }
+      drawCoverImage(ctx, bgSource, width, height, bgScale);
       ctx.restore();
 
-      ctx.save();
-      ctx.globalCompositeOperation = 'screen';
-      ctx.fillStyle = rgba(bgTint, 0.16 + bass * 0.12);
+      if (bgTintStrength > 0) {
+        // True hue/saturation color grade preserving dark shadows
+        ctx.save();
+        ctx.globalCompositeOperation = 'color';
+        ctx.fillStyle = rgba(bgTint, bgTintStrength);
+        ctx.fillRect(-width * 0.1, -height * 0.1, width * 1.2, height * 1.2);
+        ctx.restore();
+
+        // Deepen shadows with rich tinted multiply pass
+        ctx.save();
+        ctx.globalCompositeOperation = 'multiply';
+        ctx.fillStyle = rgba(bgTint, clamp(bgTintStrength * 0.55, 0, 1));
+        ctx.fillRect(-width * 0.1, -height * 0.1, width * 1.2, height * 1.2);
+        ctx.restore();
+
+        // Subtle luminous screen lift so reds/warm grades stay rich rather than muddy gray
+        ctx.save();
+        ctx.globalCompositeOperation = 'screen';
+        ctx.fillStyle = rgba(bgTint, clamp(bgTintStrength * 0.35 + bass * 0.08, 0, 0.72));
+        ctx.fillRect(-width * 0.1, -height * 0.1, width * 1.2, height * 1.2);
+        ctx.restore();
+      }
+
+      ctx.fillStyle = 'rgba(4, 3, 8, 0.22)';
       ctx.fillRect(-width * 0.1, -height * 0.1, width * 1.2, height * 1.2);
+    } else if (bgTintStyle === 'grayscale-tint') {
+      ctx.save();
+      if ('filter' in ctx && !assets.grayBackground) {
+        ctx.filter = 'grayscale(100%) contrast(1.18) brightness(0.75)';
+      }
+      drawCoverImage(ctx, bgSource, width, height, bgScale);
       ctx.restore();
+
+      if (bgTintStrength > 0) {
+        ctx.save();
+        ctx.globalCompositeOperation = 'multiply';
+        ctx.fillStyle = rgba(bgTint, clamp(bgTintStrength * 0.92, 0, 1));
+        ctx.fillRect(-width * 0.1, -height * 0.1, width * 1.2, height * 1.2);
+        ctx.restore();
+
+        ctx.save();
+        ctx.globalCompositeOperation = 'screen';
+        ctx.fillStyle = rgba(bgTint, clamp(bgTintStrength * 0.32 + bass * 0.1, 0, 0.65));
+        ctx.fillRect(-width * 0.1, -height * 0.1, width * 1.2, height * 1.2);
+        ctx.restore();
+      }
+
+      ctx.fillStyle = 'rgba(4, 3, 10, 0.28)';
+      ctx.fillRect(-width * 0.1, -height * 0.1, width * 1.2, height * 1.2);
+    } else {
+      drawCoverImage(ctx, bgSource, width, height, bgScale);
+      ctx.fillStyle = 'rgba(4, 3, 10, 0.32)';
+      ctx.fillRect(-width * 0.1, -height * 0.1, width * 1.2, height * 1.2);
     }
-    ctx.fillStyle = 'rgba(5, 3, 12, 0.42)';
-    ctx.fillRect(-width * 0.1, -height * 0.1, width * 1.2, height * 1.2);
   } else {
     const bg = ctx.createRadialGradient(cx, cy, minDim * 0.06, cx, cy, Math.hypot(width, height) * 0.68);
-    bg.addColorStop(0, rgba(mixRgb(bgTint, glow, 0.35), 0.36 + bass * 0.14));
-    bg.addColorStop(0.55, '#0b0616');
-    bg.addColorStop(1, '#040208');
+    bg.addColorStop(0, rgba(mixRgb(bgTint, glow, 0.35), 0.38 + bass * 0.14));
+    bg.addColorStop(0.55, '#070a14');
+    bg.addColorStop(1, '#030408');
     ctx.fillStyle = bg;
     ctx.fillRect(-width * 0.1, -height * 0.1, width * 1.2, height * 1.2);
   }
@@ -1408,15 +1578,14 @@ function renderCustomViz(ctx: CanvasRenderingContext2D, s: RenderState): void {
       ctx,
       cx,
       cy,
-      width,
+      logoRadius,
       minDim,
+      time,
       bass,
       spectrum,
-      primary,
+      waveCore,
+      waveOuterGlow,
       secondary,
-      glow,
-      scaledLineW,
-      scaledGlow,
       cv.spectrumConfig.wingIntensity
     );
   } else if (cv.spectrumStyle === 'neon-ring') {
@@ -1424,13 +1593,15 @@ function renderCustomViz(ctx: CanvasRenderingContext2D, s: RenderState): void {
     const waveAmp = minDim * (0.14 + bass * 0.08) * cv.spectrumConfig.wingIntensity;
     ctx.save();
     traceClosedSmoothWaveform(ctx, cx, cy, waveBase, waveAmp, spectrum, time * 0.18);
-    ctx.strokeStyle = rgba(primary, 0.96);
-    ctx.lineWidth = Math.max(2, scaledLineW * 0.72);
-    ctx.shadowColor = rgba(glow, 0.92);
-    ctx.shadowBlur = scaledGlow;
+    ctx.strokeStyle = rgba(waveOuterGlow, 0.96);
+    ctx.lineWidth = Math.max(4, scaledLineW * 0.95);
+    ctx.shadowColor = rgba(waveOuterGlow, 0.95);
+    ctx.shadowBlur = Math.max(16, scaledGlow * 1.15);
     ctx.stroke();
-    ctx.strokeStyle = 'rgba(255,255,255,0.85)';
-    ctx.lineWidth = Math.max(1.2, scaledLineW * 0.22);
+    ctx.strokeStyle = rgba(waveCore, 0.95);
+    ctx.lineWidth = Math.max(2, scaledLineW * 0.32);
+    ctx.shadowColor = rgba(waveCore, 0.9);
+    ctx.shadowBlur = 10;
     ctx.stroke();
     ctx.restore();
   } else if (cv.spectrumStyle === 'dual-bars') {
@@ -1495,32 +1666,32 @@ function renderCustomViz(ctx: CanvasRenderingContext2D, s: RenderState): void {
     ctx.shadowColor = rgba(glow, 0.95);
     ctx.shadowBlur = scaledGlow;
     ctx.stroke();
-    ctx.strokeStyle = 'rgba(255,255,255,0.9)';
-    ctx.lineWidth = Math.max(1.2, scaledLineW * 0.22);
+    ctx.strokeStyle = rgba(waveCore, 0.92);
+    ctx.lineWidth = Math.max(1.6, scaledLineW * 0.26);
     ctx.stroke();
     ctx.restore();
   }
 
-  // Optional inner pulsing ring
-  if (cv.spectrumConfig.hasInnerRing) {
+  // Optional inner pulsing ring (skip for phonk-wings since it already renders its own inner wave contour)
+  if (cv.spectrumConfig.hasInnerRing && cv.spectrumStyle !== 'phonk-wings') {
     ctx.save();
     ctx.beginPath();
     ctx.arc(cx, cy, logoRadius * 1.13, 0, TWO_PI);
-    ctx.strokeStyle = rgba(primary, 0.5 + treble * 0.35);
+    ctx.strokeStyle = rgba(logoGlow, 0.52 + treble * 0.35);
     ctx.lineWidth = Math.max(1.5, minDim * 0.005);
-    ctx.shadowColor = rgba(glow, 0.85);
+    ctx.shadowColor = rgba(logoGlow, 0.85);
     ctx.shadowBlur = Math.max(6, scaledGlow * 0.55);
     ctx.stroke();
     ctx.restore();
   }
 
-  // 6. Center circular glossy frame with extracted logo
-  const halo = ctx.createRadialGradient(cx, cy, logoRadius * 0.7, cx, cy, logoRadius * 1.9);
-  halo.addColorStop(0, rgba(glow, 0.45 + bass * 0.22));
+  // 6. Center circular glossy frame with extracted logo & dedicated logoGlowColor
+  const halo = ctx.createRadialGradient(cx, cy, logoRadius * 0.7, cx, cy, logoRadius * 1.95);
+  halo.addColorStop(0, rgba(logoGlow, 0.45 + bass * 0.22));
   halo.addColorStop(1, 'rgba(0,0,0,0)');
   ctx.fillStyle = halo;
   ctx.beginPath();
-  ctx.arc(cx, cy, logoRadius * 1.9, 0, TWO_PI);
+  ctx.arc(cx, cy, logoRadius * 1.95, 0, TWO_PI);
   ctx.fill();
 
   renderLogoSafe(
@@ -1529,7 +1700,7 @@ function renderCustomViz(ctx: CanvasRenderingContext2D, s: RenderState): void {
     cy,
     logoRadius,
     assets.logo,
-    primary,
+    logoGlow,
     time,
     energy,
     Math.max(2.5, minDim * 0.009)
@@ -1550,13 +1721,34 @@ function renderCustomViz(ctx: CanvasRenderingContext2D, s: RenderState): void {
   ctx.fill();
   ctx.restore();
 
+  // Optional soft radial "screen" light-leak flare near lower-right rim of center circle
+  if (cv.centerFlareColor) {
+    const flareRgb = hexToRgb(cv.centerFlareColor);
+    const fx = cx + logoRadius * 0.62;
+    const fy = cy + logoRadius * 0.56;
+    const flareR = logoRadius * (1.18 + bass * 0.38);
+
+    ctx.save();
+    ctx.globalCompositeOperation = 'screen';
+    const flareGrad = ctx.createRadialGradient(fx, fy, 0, fx, fy, flareR);
+    flareGrad.addColorStop(0, rgba(mixRgb(flareRgb, { r: 255, g: 255, b: 255 }, 0.35), clamp(0.68 + bass * 0.22, 0, 0.92)));
+    flareGrad.addColorStop(0.32, rgba(flareRgb, clamp(0.46 + bass * 0.2, 0, 0.78)));
+    flareGrad.addColorStop(0.68, rgba(flareRgb, 0.14 + bass * 0.06));
+    flareGrad.addColorStop(1, 'rgba(0,0,0,0)');
+    ctx.fillStyle = flareGrad;
+    ctx.beginPath();
+    ctx.arc(fx, fy, flareR, 0, TWO_PI);
+    ctx.fill();
+    ctx.restore();
+  }
+
   // 7. Foreground overlay layers (corner_fx, floating_icon)
   drawCustomOverlayLayer(ctx, s, ['corner_fx', 'floating_icon'], cx, cy, bass);
 
   ctx.restore();
 
-  drawVignette(ctx, width, height, 0.5);
-  drawWatermark(ctx, s, glow);
+  drawVignette(ctx, width, height, 0.44);
+  drawWatermark(ctx, s, logoGlow);
 }
 
 export const TEMPLATES: Record<TemplateId, TemplateDefinition> = {
@@ -1592,7 +1784,7 @@ export const TEMPLATES: Record<TemplateId, TemplateDefinition> = {
     id: 'custom-viz',
     name: 'Custom .viz Clone',
     description: 'AI-replicated Avee Player template',
-    accentHex: '#a855f7',
+    accentHex: '#4f6bff',
     render: renderCustomViz,
   },
 };

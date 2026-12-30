@@ -19,7 +19,14 @@ import { isSupabaseConnected } from '../lib/supabase';
 import { TEMPLATE_LIST, TEMPLATES } from '../visualizer/templates';
 import { TemplateCard } from './TemplateCard';
 import { VizClonerCard } from './VizClonerCard';
-import type { AspectRatio, PrivacySetting, ToastVariant, VisualizerConfig } from '../types';
+import type {
+  AspectRatio,
+  CustomVizBgTintStyle,
+  CustomVizConfig,
+  PrivacySetting,
+  ToastVariant,
+  VisualizerConfig,
+} from '../types';
 
 const COLOR_PRESETS: readonly { label: string; hex: string }[] = [
   { label: 'Cyan', hex: '#00f0ff' },
@@ -115,6 +122,20 @@ export function ControlsSidebar({
     if (/^#[0-9a-f]{6}$/.test(normalized)) {
       onChange({ glowColor: normalized, primaryColor: normalized });
     }
+  };
+
+  const updateCustomViz = (patch: Partial<CustomVizConfig>) => {
+    if (!config.customViz) {
+      return;
+    }
+    const nextTintStyle = patch.bgTintStyle ?? config.customViz.bgTintStyle;
+    onChange({
+      customViz: {
+        ...config.customViz,
+        ...patch,
+        bgGrayscaleTint: nextTintStyle === 'grayscale-tint',
+      },
+    });
   };
 
   const handleAssetUpload = async (
@@ -461,6 +482,161 @@ export function ControlsSidebar({
                 </div>
               </div>
             </div>
+
+            {/* Manual Cloned Template Color Grading & Flare Controls */}
+            {config.customViz && (
+              <div className="flex flex-col gap-3 rounded-xl border border-white/10 bg-white/[0.025] p-3">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-medium text-slate-200">
+                    Cloned Template Colors
+                  </span>
+                  <span className="truncate font-mono text-[10px] text-slate-400">
+                    {config.customViz.templateName}
+                  </span>
+                </div>
+
+                {/* BG Tint Color + Style */}
+                <div className="flex flex-col gap-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <label htmlFor="bg-tint-color" className="text-[11px] font-medium text-slate-300">
+                      BG Tint Color
+                    </label>
+                    <div className="flex items-center gap-1.5">
+                      <input
+                        id="bg-tint-color"
+                        type="color"
+                        value={config.customViz.bgTintColor}
+                        aria-label="Pick background tint color"
+                        onChange={(e) =>
+                          updateCustomViz({ bgTintColor: e.target.value.toLowerCase() })
+                        }
+                        className="h-7 w-8 cursor-pointer rounded-md border border-white/15 bg-transparent p-0.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#00f0ff]"
+                      />
+                      <span className="w-[62px] font-mono text-[11px] text-slate-300 uppercase">
+                        {config.customViz.bgTintColor}
+                      </span>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-3 gap-1 rounded-lg border border-white/10 bg-white/[0.03] p-0.5">
+                    {(
+                      [
+                        { id: 'color-grade', label: 'Color Grade' },
+                        { id: 'grayscale-tint', label: 'Gray+Tint' },
+                        { id: 'none', label: 'Off' },
+                      ] as readonly { id: CustomVizBgTintStyle; label: string }[]
+                    ).map((opt) => {
+                      const active = config.customViz?.bgTintStyle === opt.id;
+                      return (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          onClick={() => updateCustomViz({ bgTintStyle: opt.id })}
+                          aria-pressed={active}
+                          className={`rounded-md px-1.5 py-1 text-[10px] font-medium transition-colors whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#00f0ff] ${
+                            active
+                              ? 'bg-[#00f0ff]/18 text-[#00f0ff] shadow-[inset_0_0_0_1px_rgba(0,240,255,0.45)]'
+                              : 'text-slate-400 hover:text-white'
+                          }`}
+                        >
+                          {opt.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {/* BG Tint Strength Slider */}
+                <div className="flex flex-col gap-1.5">
+                  <div className="flex items-center justify-between text-[11px]">
+                    <label htmlFor="bg-tint-strength-slider" className="font-medium text-slate-300">
+                      BG Tint Strength
+                    </label>
+                    <span className="font-mono text-[#00f0ff] tabular-nums">
+                      {Math.round(config.customViz.bgTintStrength * 100)}%
+                    </span>
+                  </div>
+                  <input
+                    id="bg-tint-strength-slider"
+                    type="range"
+                    min={0}
+                    max={100}
+                    step={1}
+                    disabled={config.customViz.bgTintStyle === 'none'}
+                    value={Math.round(config.customViz.bgTintStrength * 100)}
+                    aria-label="Background tint strength"
+                    onChange={(e) =>
+                      updateCustomViz({ bgTintStrength: Number(e.target.value) / 100 })
+                    }
+                    className="studio-slider"
+                    style={{
+                      background: `linear-gradient(to right, #00f0ff ${Math.round(config.customViz.bgTintStrength * 100)}%, rgba(255,255,255,0.14) ${Math.round(config.customViz.bgTintStrength * 100)}%)`,
+                    }}
+                  />
+                </div>
+
+                {/* Wave Glow Color */}
+                <div className="flex items-center justify-between gap-2">
+                  <label htmlFor="wave-glow-color" className="text-[11px] font-medium text-slate-300">
+                    Wave Glow Color
+                  </label>
+                  <div className="flex items-center gap-1.5">
+                    <input
+                      id="wave-glow-color"
+                      type="color"
+                      value={config.customViz.waveOuterGlowColor}
+                      aria-label="Pick wave outer glow color"
+                      onChange={(e) =>
+                        updateCustomViz({ waveOuterGlowColor: e.target.value.toLowerCase() })
+                      }
+                      className="h-7 w-8 cursor-pointer rounded-md border border-white/15 bg-transparent p-0.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#00f0ff]"
+                    />
+                    <span className="w-[62px] font-mono text-[11px] text-slate-300 uppercase">
+                      {config.customViz.waveOuterGlowColor}
+                    </span>
+                  </div>
+                </div>
+
+                {/* Center Flare Color */}
+                <div className="flex items-center justify-between gap-2">
+                  <label htmlFor="center-flare-color" className="text-[11px] font-medium text-slate-300">
+                    Center Flare Color
+                  </label>
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        updateCustomViz({
+                          centerFlareColor: config.customViz?.centerFlareColor ? null : '#ff6a00',
+                        })
+                      }
+                      aria-pressed={Boolean(config.customViz.centerFlareColor)}
+                      className={`rounded-md border px-1.5 py-0.5 text-[10px] font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#00f0ff] ${
+                        config.customViz.centerFlareColor
+                          ? 'border-[#00f0ff]/45 bg-[#00f0ff]/15 text-[#00f0ff]'
+                          : 'border-white/12 bg-white/[0.04] text-slate-400 hover:text-white'
+                      }`}
+                    >
+                      {config.customViz.centerFlareColor ? 'On' : 'Off'}
+                    </button>
+                    <input
+                      id="center-flare-color"
+                      type="color"
+                      disabled={!config.customViz.centerFlareColor}
+                      value={config.customViz.centerFlareColor ?? '#ff6a00'}
+                      aria-label="Pick center flare color"
+                      onChange={(e) =>
+                        updateCustomViz({ centerFlareColor: e.target.value.toLowerCase() })
+                      }
+                      className="h-7 w-8 cursor-pointer rounded-md border border-white/15 bg-transparent p-0.5 disabled:cursor-not-allowed disabled:opacity-40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#00f0ff]"
+                    />
+                    <span className="w-[62px] font-mono text-[11px] text-slate-300 uppercase">
+                      {config.customViz.centerFlareColor ?? 'OFF'}
+                    </span>
+                  </div>
+                </div>
+              </div>
+            )}
 
             {/* Bass Shake Intensity */}
             <div className="flex flex-col gap-1.5">

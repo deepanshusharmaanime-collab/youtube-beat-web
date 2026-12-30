@@ -3,6 +3,7 @@ import { isSupabaseConnected, supabase } from './supabase';
 import { extensionForMime } from './vizImporter';
 import type {
   AspectRatio,
+  CustomVizBgTintStyle,
   CustomVizBlendMode,
   CustomVizConfig,
   CustomVizOverlay,
@@ -65,6 +66,11 @@ const VALID_SPECTRUM_STYLES: readonly CustomVizSpectrumStyle[] = [
   'mirror-wave',
 ];
 const VALID_PARTICLES: readonly CustomVizParticleType[] = ['sparks', 'orbs', 'embers', 'none'];
+const VALID_BG_TINT_STYLES: readonly CustomVizBgTintStyle[] = [
+  'color-grade',
+  'grayscale-tint',
+  'none',
+];
 const HEX_COLOR_RE = /^#[0-9a-fA-F]{6}$/;
 
 function clampNumber(value: unknown, min: number, max: number, fallback: number): number {
@@ -100,7 +106,10 @@ function sanitizeAssetUrl(value: unknown): string | null {
   return trimmed;
 }
 
-function normalizeCustomViz(input: unknown): CustomVizConfig | null {
+function normalizeCustomViz(
+  input: unknown,
+  fallbackGlow: string
+): CustomVizConfig | null {
   if (typeof input !== 'object' || input === null) {
     return null;
   }
@@ -144,14 +153,35 @@ function normalizeCustomViz(input: unknown): CustomVizConfig | null {
     });
   }
 
+  const legacyGrayscale =
+    typeof record.bgGrayscaleTint === 'boolean' ? record.bgGrayscaleTint : true;
+  const bgTintStyle: CustomVizBgTintStyle =
+    typeof record.bgTintStyle === 'string' &&
+    VALID_BG_TINT_STYLES.includes(record.bgTintStyle as CustomVizBgTintStyle)
+      ? (record.bgTintStyle as CustomVizBgTintStyle)
+      : legacyGrayscale
+      ? 'color-grade'
+      : 'none';
+
+  const rawFlare = record.centerFlareColor;
+  const centerFlareColor =
+    typeof rawFlare === 'string' && HEX_COLOR_RE.test(rawFlare.trim())
+      ? rawFlare.trim().toLowerCase()
+      : null;
+
   return {
     templateName:
       typeof record.templateName === 'string' && record.templateName.trim().length > 0
         ? record.templateName.trim().slice(0, 60)
         : 'Cloned Viz',
-    bgTintColor: sanitizeHexColor(record.bgTintColor, '#6b21a8'),
-    bgGrayscaleTint:
-      typeof record.bgGrayscaleTint === 'boolean' ? record.bgGrayscaleTint : true,
+    bgTintColor: sanitizeHexColor(record.bgTintColor, '#1e293b'),
+    bgTintStrength: clampFloat(record.bgTintStrength, 0, 1, bgTintStyle === 'none' ? 0 : 0.72),
+    bgTintStyle,
+    bgGrayscaleTint: bgTintStyle === 'grayscale-tint',
+    waveCoreColor: sanitizeHexColor(record.waveCoreColor, '#ffffff'),
+    waveOuterGlowColor: sanitizeHexColor(record.waveOuterGlowColor, fallbackGlow),
+    centerFlareColor,
+    logoGlowColor: sanitizeHexColor(record.logoGlowColor, fallbackGlow),
     spectrumStyle:
       typeof record.spectrumStyle === 'string' &&
       VALID_SPECTRUM_STYLES.includes(record.spectrumStyle as CustomVizSpectrumStyle)
@@ -224,7 +254,7 @@ export function normalizeConfig(input: unknown): VisualizerConfig {
   const bassBoost =
     typeof record.bassBoost === 'boolean' ? record.bassBoost : DEFAULT_CONFIG.bassBoost;
 
-  const customViz = normalizeCustomViz(record.customViz);
+  const customViz = normalizeCustomViz(record.customViz, glowColor);
 
   return {
     templateId: templateId === 'custom-viz' && !customViz ? 'phonk' : templateId,
