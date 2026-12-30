@@ -15,7 +15,7 @@ const GEMINI_KEY_STORAGE = 'autobeat:gemini_api_key';
 const MAX_SCENE_SUMMARY_CHARS = 15000;
 const MAX_THUMBNAIL_DIM = 384;
 const GEMINI_ENDPOINT =
-  'https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent';
+  'https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent';
 
 export function getEnvGeminiApiKey(): string {
   const raw = import.meta.env.VITE_GEMINI_API_KEY;
@@ -605,7 +605,7 @@ interface GeminiPart {
 interface GeminiResponseJson {
   candidates?: Array<{
     content?: {
-      parts?: Array<{ text?: string }>;
+      parts?: Array<{ text?: string; thought?: boolean }>;
     };
   }>;
   error?: {
@@ -695,7 +695,8 @@ export async function analyzeVizWithGemini(
   }
 
   const rawText = data?.candidates?.[0]?.content?.parts
-    ?.map((p) => p.text ?? '')
+    ?.filter((p) => !p.thought)
+    .map((p) => p.text ?? '')
     .join('')
     .trim();
 
