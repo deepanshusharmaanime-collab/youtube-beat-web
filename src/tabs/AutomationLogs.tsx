@@ -72,6 +72,10 @@ export function AutomationLogs({ config, active }: AutomationLogsProps) {
   }, [active, loadLogs]);
 
   const activeTemplate = TEMPLATES[config.templateId];
+  const activeTemplateLabel =
+    config.templateId === 'custom-viz' && config.customViz
+      ? config.customViz.templateName
+      : activeTemplate.name;
 
   return (
     <div className="flex flex-col gap-6">
@@ -79,9 +83,9 @@ export function AutomationLogs({ config, active }: AutomationLogsProps) {
       <section aria-label="Pipeline summary" className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
         <SummaryCard
           label="Active Template"
-          value={activeTemplate.name}
+          value={activeTemplateLabel}
           hint={`Glow ${config.glowColor.toUpperCase()}`}
-          dotColor={activeTemplate.accentHex}
+          dotColor={config.templateId === 'custom-viz' ? config.glowColor : activeTemplate.accentHex}
           icon={Layers}
         />
         <SummaryCard

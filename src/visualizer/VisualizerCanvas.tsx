@@ -52,6 +52,34 @@ function buildBlurredBackgroundCanvas(
   return off;
 }
 
+function buildGrayscaleBackgroundCanvas(
+  img: HTMLImageElement,
+  targetW: number,
+  targetH: number
+): HTMLCanvasElement {
+  const off = document.createElement('canvas');
+  off.width = targetW;
+  off.height = targetH;
+  const ctx = off.getContext('2d');
+  if (!ctx) {
+    return off;
+  }
+
+  const scale = Math.max(targetW / img.naturalWidth, targetH / img.naturalHeight);
+  const drawW = img.naturalWidth * scale;
+  const drawH = img.naturalHeight * scale;
+  const dx = (targetW - drawW) * 0.5;
+  const dy = (targetH - drawH) * 0.5;
+
+  ctx.save();
+  if ('filter' in ctx) {
+    ctx.filter = 'grayscale(100%) contrast(1.12)';
+  }
+  ctx.drawImage(img, dx, dy, drawW, drawH);
+  ctx.restore();
+  return off;
+}
+
 function buildCircularLogoCanvas(img: HTMLImageElement, size = 360): HTMLCanvasElement {
   const off = document.createElement('canvas');
   off.width = size;
@@ -99,12 +127,14 @@ export function VisualizerCanvas({
   const maxLogicalW = config.aspectRatio === '9:16' ? 540 : 960;
   const maxLogicalH = config.aspectRatio === '9:16' ? 960 : 540;
 
-  // Cache pre-blurred background canvas outside pure templates.ts
+  // Cache pre-blurred, raw, and grayscale background canvases outside pure templates.ts
   useEffect(() => {
     let cancelled = false;
     const url = config.backgroundUrl;
     if (!url) {
       assetsRef.current.background = undefined;
+      assetsRef.current.rawBackground = undefined;
+      assetsRef.current.grayBackground = undefined;
       return;
     }
 
@@ -112,16 +142,61 @@ export function VisualizerCanvas({
       .then((img) => {
         if (cancelled) return;
         assetsRef.current.background = buildBlurredBackgroundCanvas(img, maxLogicalW, maxLogicalH);
+        assetsRef.current.rawBackground = img;
+        assetsRef.current.grayBackground = buildGrayscaleBackgroundCanvas(
+          img,
+          maxLogicalW,
+          maxLogicalH
+        );
       })
       .catch(() => {
         if (cancelled) return;
         assetsRef.current.background = undefined;
+        assetsRef.current.rawBackground = undefined;
+        assetsRef.current.grayBackground = undefined;
       });
 
     return () => {
       cancelled = true;
     };
   }, [config.backgroundUrl, maxLogicalW, maxLogicalH]);
+
+  // Cache extracted overlay images for custom-viz templates
+  const overlayKey = config.customViz?.overlays
+    .map((ov) => `${ov.filename}|${ov.url ?? ''}`)
+    .join(';;') ?? '';
+
+  useEffect(() => {
+    let cancelled = false;
+    const overlays = config.customViz?.overlays ?? [];
+    if (overlays.length === 0) {
+      assetsRef.current.overlays = undefined;
+      return;
+    }
+
+    const nextMap: Record<string, CanvasImageSource> = {};
+    const tasks = overlays.map(async (ov) => {
+      if (!ov.url) return;
+      try {
+        const img = await loadImageElement(ov.url);
+        if (cancelled) return;
+        nextMap[ov.url] = img;
+        nextMap[ov.filename] = img;
+      } catch {
+        // Ignore broken individual overlay safely
+      }
+    });
+
+    void Promise.all(tasks).then(() => {
+      if (!cancelled) {
+        assetsRef.current.overlays = nextMap;
+      }
+    });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [overlayKey, config.customViz?.overlays]);
 
   // Cache circular-cropped logo canvas outside pure templates.ts
   useEffect(() => {

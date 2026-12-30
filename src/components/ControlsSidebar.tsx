@@ -16,8 +16,9 @@ import {
   uploadAssetToSupabase,
 } from '../lib/config';
 import { isSupabaseConnected } from '../lib/supabase';
-import { TEMPLATE_LIST } from '../visualizer/templates';
+import { TEMPLATE_LIST, TEMPLATES } from '../visualizer/templates';
 import { TemplateCard } from './TemplateCard';
+import { VizClonerCard } from './VizClonerCard';
 import type { AspectRatio, PrivacySetting, ToastVariant, VisualizerConfig } from '../types';
 
 const COLOR_PRESETS: readonly { label: string; hex: string }[] = [
@@ -112,7 +113,7 @@ export function ControlsSidebar({
     const normalized = hex.trim().toLowerCase();
     setHexDraft(normalized);
     if (/^#[0-9a-f]{6}$/.test(normalized)) {
-      onChange({ glowColor: normalized });
+      onChange({ glowColor: normalized, primaryColor: normalized });
     }
   };
 
@@ -209,6 +210,15 @@ export function ControlsSidebar({
     >
       {/* Scrollable control sections */}
       <div className="studio-scrollbar flex-1 overflow-y-auto">
+        {/* 0. AI .VIZ TEMPLATE CLONER */}
+        <VizClonerCard
+          config={config}
+          isSaving={isSaving}
+          onChange={onChange}
+          onSave={onSave}
+          onToast={onToast}
+        />
+
         {/* 1. TEMPLATE */}
         <SidebarSection
           title="Template"
@@ -226,6 +236,36 @@ export function ControlsSidebar({
               />
             ))}
           </div>
+
+          {config.customViz && (
+            <button
+              type="button"
+              onClick={() => onChange({ templateId: 'custom-viz' })}
+              aria-pressed={config.templateId === 'custom-viz'}
+              className={`mt-2.5 flex w-full items-center justify-between gap-2 rounded-xl border px-3 py-2.5 text-left transition-all duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#00f0ff] ${
+                config.templateId === 'custom-viz'
+                  ? 'border-[#a855f7]/80 bg-[#a855f7]/15 shadow-[0_0_20px_-6px_rgba(168,85,247,0.75)]'
+                  : 'border-white/10 bg-white/[0.03] hover:border-white/25 hover:bg-white/[0.06]'
+              }`}
+            >
+              <div className="min-w-0">
+                <p className="truncate text-xs font-semibold text-white">
+                  {config.customViz.templateName}
+                </p>
+                <p className="truncate text-[10px] text-slate-400">
+                  {TEMPLATES['custom-viz'].description} · {config.customViz.spectrumStyle}
+                </p>
+              </div>
+              <span
+                className="h-2.5 w-2.5 shrink-0 rounded-full"
+                style={{
+                  backgroundColor: config.glowColor,
+                  boxShadow: `0 0 8px ${config.glowColor}`,
+                }}
+                aria-hidden="true"
+              />
+            </button>
+          )}
         </SidebarSection>
 
         {/* 2. ASSETS */}
@@ -474,6 +514,70 @@ export function ControlsSidebar({
               />
             </div>
 
+            {/* Auto Phonk Bass Boost + Bass Gain (dB) */}
+            <div className="flex flex-col gap-3 rounded-xl border border-white/10 bg-white/[0.025] p-3">
+              <div className="flex items-start justify-between gap-3">
+                <div className="flex flex-col gap-0.5">
+                  <label
+                    htmlFor="bass-boost-toggle"
+                    className="text-xs font-medium text-slate-200"
+                  >
+                    Auto Phonk Bass Boost
+                  </label>
+                  <p className="text-[11px] leading-snug text-slate-500">
+                    110 Hz low-shelf punch fed into audio &amp; visualizer.
+                  </p>
+                </div>
+                <button
+                  id="bass-boost-toggle"
+                  type="button"
+                  role="switch"
+                  aria-checked={config.bassBoost}
+                  onClick={() => onChange({ bassBoost: !config.bassBoost })}
+                  className={`relative mt-0.5 inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#00f0ff] ${
+                    config.bassBoost
+                      ? 'border-[#00f0ff]/60 bg-[#00f0ff]/30'
+                      : 'border-white/15 bg-white/10'
+                  }`}
+                >
+                  <span
+                    aria-hidden="true"
+                    className={`pointer-events-none mt-[2px] inline-block h-[18px] w-[18px] transform rounded-full transition-transform duration-150 ${
+                      config.bassBoost
+                        ? 'translate-x-[22px] bg-[#00f0ff] shadow-[0_0_8px_rgba(0,240,255,0.85)]'
+                        : 'translate-x-[2px] bg-slate-300'
+                    }`}
+                  />
+                </button>
+              </div>
+
+              <div className="flex flex-col gap-1.5">
+                <div className="flex items-center justify-between text-xs">
+                  <label htmlFor="bass-gain-slider" className="font-medium text-slate-300">
+                    Bass Gain (dB)
+                  </label>
+                  <span className="font-mono text-[#00f0ff] tabular-nums">
+                    +{config.bassGainDb} dB
+                  </span>
+                </div>
+                <input
+                  id="bass-gain-slider"
+                  type="range"
+                  min={0}
+                  max={12}
+                  step={1}
+                  disabled={!config.bassBoost}
+                  value={config.bassGainDb}
+                  aria-label="Bass gain in decibels"
+                  onChange={(e) => onChange({ bassGainDb: Number(e.target.value) })}
+                  className="studio-slider"
+                  style={{
+                    background: `linear-gradient(to right, #00f0ff ${(config.bassGainDb / 12) * 100}%, rgba(255,255,255,0.14) ${(config.bassGainDb / 12) * 100}%)`,
+                  }}
+                />
+              </div>
+            </div>
+
             {/* Aspect Ratio Toggle */}
             <div className="flex flex-col gap-1.5">
               <span className="text-xs font-medium text-slate-300">Aspect Ratio</span>
@@ -515,7 +619,10 @@ export function ControlsSidebar({
                 maxLength={40}
                 value={config.watermark}
                 placeholder="@YourMusicChannel"
-                onChange={(e) => onChange({ watermark: e.target.value.slice(0, 40) })}
+                onChange={(e) => {
+                  const next = e.target.value.slice(0, 40);
+                  onChange({ watermark: next, channelName: next });
+                }}
                 className="w-full rounded-xl border border-white/12 bg-white/[0.04] px-3 py-2 text-xs text-white placeholder:text-slate-500 focus:border-[#00f0ff] focus:outline-none focus:ring-1 focus:ring-[#00f0ff]"
               />
             </div>

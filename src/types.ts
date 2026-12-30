@@ -1,4 +1,4 @@
-export type TemplateId = 'phonk' | 'cyber' | 'inferno' | 'glitch';
+export type TemplateId = 'phonk' | 'cyber' | 'inferno' | 'glitch' | 'custom-viz';
 
 export type AspectRatio = '9:16' | '16:9';
 
@@ -16,18 +16,125 @@ export interface ToastItem {
   variant: ToastVariant;
 }
 
+export type CustomVizOverlayRole =
+  | 'ring_glow'
+  | 'frame'
+  | 'corner_fx'
+  | 'floating_icon'
+  | 'texture';
+
+export type CustomVizBlendMode = 'screen' | 'lighter' | 'source-over';
+
+export type CustomVizSpectrumStyle =
+  | 'phonk-wings'
+  | 'neon-ring'
+  | 'dual-bars'
+  | 'mirror-wave';
+
+export type CustomVizParticleType = 'sparks' | 'orbs' | 'embers' | 'none';
+
+export interface CustomVizOverlay {
+  filename: string;
+  url: string | null;
+  role: CustomVizOverlayRole;
+  x: number;
+  y: number;
+  scale: number;
+  opacity: number;
+  blendMode: CustomVizBlendMode;
+  beatReactive: boolean;
+}
+
+export interface CustomVizSpectrumConfig {
+  mirrored: boolean;
+  lineWidth: number;
+  glowIntensity: number;
+  barCount: number;
+  hasInnerRing: boolean;
+  wingIntensity: number;
+}
+
+export interface CustomVizEffects {
+  bassShake: number;
+  particleType: CustomVizParticleType;
+  particleDensity: number;
+  showPlaystationOrbs: boolean;
+}
+
+export interface CustomVizConfig {
+  templateName: string;
+  bgTintColor: string;
+  bgGrayscaleTint: boolean;
+  spectrumStyle: CustomVizSpectrumStyle;
+  spectrumConfig: CustomVizSpectrumConfig;
+  effects: CustomVizEffects;
+  overlays: CustomVizOverlay[];
+}
+
+export interface VizAnalysisOverlayRaw {
+  filename: string;
+  role: CustomVizOverlayRole;
+  x: number;
+  y: number;
+  scale: number;
+  opacity: number;
+  blendMode: CustomVizBlendMode;
+  beatReactive: boolean;
+}
+
+export interface VizAnalysisResult {
+  templateName: string;
+  backgroundFile: string | null;
+  logoFile: string | null;
+  overlayFiles: VizAnalysisOverlayRaw[];
+  primaryColor: string;
+  secondaryColor: string;
+  glowColor: string;
+  bgTintColor: string;
+  bgGrayscaleTint: boolean;
+  spectrumStyle: CustomVizSpectrumStyle;
+  spectrumConfig: CustomVizSpectrumConfig;
+  effects: CustomVizEffects;
+}
+
+export interface ExtractedVizImage {
+  filename: string;
+  blob: Blob;
+  mimeType: string;
+  width: number;
+  height: number;
+  previewUrl: string;
+  thumbnailBase64: string;
+  thumbnailMime: 'image/png' | 'image/jpeg';
+  sizeBytes: number;
+}
+
+export interface ExtractedVizArchive {
+  fileName: string;
+  sceneJsonSummary: string;
+  sceneFileName: string | null;
+  images: ExtractedVizImage[];
+}
+
 export interface VisualizerConfig {
   templateId: TemplateId;
+  primaryColor: string;
+  secondaryColor: string;
   glowColor: string;
   shakeIntensity: number;
   particleDensity: number;
   aspectRatio: AspectRatio;
   watermark: string;
+  channelName: string;
+  sensitivity: number;
+  bassBoost: boolean;
+  bassGainDb: number;
   backgroundUrl: string | null;
   logoUrl: string | null;
   privacy: PrivacySetting;
   autoMetadata: boolean;
   scheduleLabel: string;
+  customViz: CustomVizConfig | null;
 }
 
 export interface UploadLog {
@@ -51,7 +158,10 @@ export interface AudioFrame {
 
 export interface RenderAssets {
   background?: CanvasImageSource;
+  rawBackground?: CanvasImageSource;
+  grayBackground?: CanvasImageSource;
   logo?: CanvasImageSource;
+  overlays?: Record<string, CanvasImageSource>;
 }
 
 export interface RenderState {

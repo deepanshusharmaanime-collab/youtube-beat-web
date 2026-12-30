@@ -1,7 +1,14 @@
 import { readLocalJson, writeLocalJson } from './storage';
 import { isSupabaseConnected, supabase } from './supabase';
+import { extensionForMime } from './vizImporter';
 import type {
   AspectRatio,
+  CustomVizBlendMode,
+  CustomVizConfig,
+  CustomVizOverlay,
+  CustomVizOverlayRole,
+  CustomVizParticleType,
+  CustomVizSpectrumStyle,
   PrivacySetting,
   TemplateId,
   UploadLog,
@@ -15,21 +22,49 @@ export const MAX_LOCAL_DATA_URL_BYTES = 1.5 * 1024 * 1024;
 
 export const DEFAULT_CONFIG: VisualizerConfig = {
   templateId: 'phonk',
+  primaryColor: '#00f0ff',
+  secondaryColor: '#8b5cf6',
   glowColor: '#00f0ff',
   shakeIntensity: 60,
   particleDensity: 50,
   aspectRatio: '9:16',
   watermark: '',
+  channelName: '',
+  sensitivity: 1.0,
+  bassBoost: true,
+  bassGainDb: 7,
   backgroundUrl: null,
   logoUrl: null,
   privacy: 'private',
   autoMetadata: true,
   scheduleLabel: '7:00 PM IST',
+  customViz: null,
 };
 
-const VALID_TEMPLATES: readonly TemplateId[] = ['phonk', 'cyber', 'inferno', 'glitch'];
+const VALID_TEMPLATES: readonly TemplateId[] = [
+  'phonk',
+  'cyber',
+  'inferno',
+  'glitch',
+  'custom-viz',
+];
 const VALID_RATIOS: readonly AspectRatio[] = ['9:16', '16:9'];
 const VALID_PRIVACY: readonly PrivacySetting[] = ['private', 'unlisted', 'public'];
+const VALID_ROLES: readonly CustomVizOverlayRole[] = [
+  'ring_glow',
+  'frame',
+  'corner_fx',
+  'floating_icon',
+  'texture',
+];
+const VALID_BLENDS: readonly CustomVizBlendMode[] = ['screen', 'lighter', 'source-over'];
+const VALID_SPECTRUM_STYLES: readonly CustomVizSpectrumStyle[] = [
+  'phonk-wings',
+  'neon-ring',
+  'dual-bars',
+  'mirror-wave',
+];
+const VALID_PARTICLES: readonly CustomVizParticleType[] = ['sparks', 'orbs', 'embers', 'none'];
 const HEX_COLOR_RE = /^#[0-9a-fA-F]{6}$/;
 
 function clampNumber(value: unknown, min: number, max: number, fallback: number): number {
@@ -37,6 +72,20 @@ function clampNumber(value: unknown, min: number, max: number, fallback: number)
     return fallback;
   }
   return Math.max(min, Math.min(max, Math.round(value)));
+}
+
+function clampFloat(value: unknown, min: number, max: number, fallback: number): number {
+  if (typeof value !== 'number' || !Number.isFinite(value)) {
+    return fallback;
+  }
+  return Math.max(min, Math.min(max, value));
+}
+
+function sanitizeHexColor(value: unknown, fallback: string): string {
+  if (typeof value === 'string' && HEX_COLOR_RE.test(value.trim())) {
+    return value.trim().toLowerCase();
+  }
+  return fallback;
 }
 
 function sanitizeAssetUrl(value: unknown): string | null {
@@ -51,6 +100,86 @@ function sanitizeAssetUrl(value: unknown): string | null {
   return trimmed;
 }
 
+function normalizeCustomViz(input: unknown): CustomVizConfig | null {
+  if (typeof input !== 'object' || input === null) {
+    return null;
+  }
+  const record = input as Record<string, unknown>;
+  const spec =
+    typeof record.spectrumConfig === 'object' && record.spectrumConfig !== null
+      ? (record.spectrumConfig as Record<string, unknown>)
+      : {};
+  const fx =
+    typeof record.effects === 'object' && record.effects !== null
+      ? (record.effects as Record<string, unknown>)
+      : {};
+
+  const rawOverlays = Array.isArray(record.overlays) ? record.overlays : [];
+  const overlays: CustomVizOverlay[] = [];
+  for (const item of rawOverlays) {
+    if (typeof item !== 'object' || item === null) {
+      continue;
+    }
+    const ov = item as Record<string, unknown>;
+    const filename = typeof ov.filename === 'string' ? ov.filename : '';
+    if (!filename) {
+      continue;
+    }
+    overlays.push({
+      filename,
+      url: sanitizeAssetUrl(ov.url),
+      role:
+        typeof ov.role === 'string' && VALID_ROLES.includes(ov.role as CustomVizOverlayRole)
+          ? (ov.role as CustomVizOverlayRole)
+          : 'ring_glow',
+      x: clampFloat(ov.x, 0, 1, 0.5),
+      y: clampFloat(ov.y, 0, 1, 0.46),
+      scale: clampFloat(ov.scale, 0.05, 3, 1.0),
+      opacity: clampFloat(ov.opacity, 0.05, 1, 0.85),
+      blendMode:
+        typeof ov.blendMode === 'string' && VALID_BLENDS.includes(ov.blendMode as CustomVizBlendMode)
+          ? (ov.blendMode as CustomVizBlendMode)
+          : 'screen',
+      beatReactive: typeof ov.beatReactive === 'boolean' ? ov.beatReactive : true,
+    });
+  }
+
+  return {
+    templateName:
+      typeof record.templateName === 'string' && record.templateName.trim().length > 0
+        ? record.templateName.trim().slice(0, 60)
+        : 'Cloned Viz',
+    bgTintColor: sanitizeHexColor(record.bgTintColor, '#6b21a8'),
+    bgGrayscaleTint:
+      typeof record.bgGrayscaleTint === 'boolean' ? record.bgGrayscaleTint : true,
+    spectrumStyle:
+      typeof record.spectrumStyle === 'string' &&
+      VALID_SPECTRUM_STYLES.includes(record.spectrumStyle as CustomVizSpectrumStyle)
+        ? (record.spectrumStyle as CustomVizSpectrumStyle)
+        : 'phonk-wings',
+    spectrumConfig: {
+      mirrored: typeof spec.mirrored === 'boolean' ? spec.mirrored : true,
+      lineWidth: clampNumber(spec.lineWidth, 2, 32, 12),
+      glowIntensity: clampNumber(spec.glowIntensity, 0, 80, 35),
+      barCount: clampNumber(spec.barCount, 16, 96, 48),
+      hasInnerRing: typeof spec.hasInnerRing === 'boolean' ? spec.hasInnerRing : true,
+      wingIntensity: clampFloat(spec.wingIntensity, 0.2, 2.0, 1.0),
+    },
+    effects: {
+      bassShake: clampNumber(fx.bassShake, 0, 100, 65),
+      particleType:
+        typeof fx.particleType === 'string' &&
+        VALID_PARTICLES.includes(fx.particleType as CustomVizParticleType)
+          ? (fx.particleType as CustomVizParticleType)
+          : 'sparks',
+      particleDensity: clampNumber(fx.particleDensity, 0, 100, 60),
+      showPlaystationOrbs:
+        typeof fx.showPlaystationOrbs === 'boolean' ? fx.showPlaystationOrbs : false,
+    },
+    overlays,
+  };
+}
+
 export function normalizeConfig(input: unknown): VisualizerConfig {
   if (typeof input !== 'object' || input === null) {
     return { ...DEFAULT_CONFIG };
@@ -63,10 +192,9 @@ export function normalizeConfig(input: unknown): VisualizerConfig {
       ? (record.templateId as TemplateId)
       : DEFAULT_CONFIG.templateId;
 
-  const glowColor =
-    typeof record.glowColor === 'string' && HEX_COLOR_RE.test(record.glowColor.trim())
-      ? record.glowColor.trim().toLowerCase()
-      : DEFAULT_CONFIG.glowColor;
+  const glowColor = sanitizeHexColor(record.glowColor, DEFAULT_CONFIG.glowColor);
+  const primaryColor = sanitizeHexColor(record.primaryColor, glowColor);
+  const secondaryColor = sanitizeHexColor(record.secondaryColor, DEFAULT_CONFIG.secondaryColor);
 
   const aspectRatio =
     typeof record.aspectRatio === 'string' &&
@@ -80,52 +208,101 @@ export function normalizeConfig(input: unknown): VisualizerConfig {
       ? (record.privacy as PrivacySetting)
       : DEFAULT_CONFIG.privacy;
 
-  const watermark =
-    typeof record.watermark === 'string' ? record.watermark.slice(0, 40) : '';
+  const watermarkRaw =
+    typeof record.watermark === 'string'
+      ? record.watermark
+      : typeof record.channelName === 'string'
+      ? record.channelName
+      : '';
+  const watermark = watermarkRaw.slice(0, 40);
 
   const autoMetadata =
     typeof record.autoMetadata === 'boolean'
       ? record.autoMetadata
       : DEFAULT_CONFIG.autoMetadata;
 
+  const bassBoost =
+    typeof record.bassBoost === 'boolean' ? record.bassBoost : DEFAULT_CONFIG.bassBoost;
+
+  const customViz = normalizeCustomViz(record.customViz);
+
   return {
-    templateId,
+    templateId: templateId === 'custom-viz' && !customViz ? 'phonk' : templateId,
+    primaryColor,
+    secondaryColor,
     glowColor,
     shakeIntensity: clampNumber(record.shakeIntensity, 0, 100, DEFAULT_CONFIG.shakeIntensity),
     particleDensity: clampNumber(record.particleDensity, 0, 100, DEFAULT_CONFIG.particleDensity),
     aspectRatio,
     watermark,
+    channelName: watermark,
+    sensitivity: clampFloat(record.sensitivity, 0.2, 3.0, DEFAULT_CONFIG.sensitivity),
+    bassBoost,
+    bassGainDb: clampNumber(record.bassGainDb, 0, 12, DEFAULT_CONFIG.bassGainDb),
     backgroundUrl: sanitizeAssetUrl(record.backgroundUrl),
     logoUrl: sanitizeAssetUrl(record.logoUrl),
     privacy,
     autoMetadata,
     scheduleLabel: DEFAULT_CONFIG.scheduleLabel,
+    customViz,
   };
 }
 
 export function stripBlobUrlsForPersistence(config: VisualizerConfig): VisualizerConfig {
+  const cleanOverlays = config.customViz
+    ? config.customViz.overlays.map((ov) => ({
+        ...ov,
+        url: ov.url?.startsWith('blob:') ? null : ov.url,
+      }))
+    : null;
+
   return {
     ...config,
+    channelName: config.watermark,
     backgroundUrl: config.backgroundUrl?.startsWith('blob:') ? null : config.backgroundUrl,
     logoUrl: config.logoUrl?.startsWith('blob:') ? null : config.logoUrl,
+    customViz: config.customViz
+      ? {
+          ...config.customViz,
+          overlays: cleanOverlays ?? [],
+        }
+      : null,
   };
 }
 
+function hasAnyBlobUrl(config: VisualizerConfig): boolean {
+  if (config.backgroundUrl?.startsWith('blob:') || config.logoUrl?.startsWith('blob:')) {
+    return true;
+  }
+  if (config.customViz?.overlays.some((ov) => ov.url?.startsWith('blob:'))) {
+    return true;
+  }
+  return false;
+}
+
 export function serializeConfigForExport(config: VisualizerConfig): string {
-  const clean: VisualizerConfig = {
-    templateId: config.templateId,
-    glowColor: config.glowColor,
-    shakeIntensity: config.shakeIntensity,
-    particleDensity: config.particleDensity,
-    aspectRatio: config.aspectRatio,
-    watermark: config.watermark,
-    backgroundUrl: config.backgroundUrl?.startsWith('blob:') ? null : config.backgroundUrl,
-    logoUrl: config.logoUrl?.startsWith('blob:') ? null : config.logoUrl,
-    privacy: config.privacy,
-    autoMetadata: config.autoMetadata,
-    scheduleLabel: config.scheduleLabel,
+  const clean = stripBlobUrlsForPersistence(config);
+  const payload: VisualizerConfig = {
+    templateId: clean.templateId,
+    aspectRatio: clean.aspectRatio,
+    primaryColor: clean.primaryColor,
+    secondaryColor: clean.secondaryColor,
+    glowColor: clean.glowColor,
+    shakeIntensity: clean.shakeIntensity,
+    particleDensity: clean.particleDensity,
+    watermark: clean.watermark,
+    channelName: clean.watermark,
+    sensitivity: clean.sensitivity,
+    bassBoost: clean.bassBoost,
+    bassGainDb: clean.bassGainDb,
+    backgroundUrl: clean.backgroundUrl,
+    logoUrl: clean.logoUrl,
+    privacy: clean.privacy,
+    autoMetadata: clean.autoMetadata,
+    scheduleLabel: clean.scheduleLabel,
+    customViz: clean.customViz,
   };
-  return JSON.stringify(clean, null, 2);
+  return JSON.stringify(payload, null, 2);
 }
 
 export interface LoadConfigResult {
@@ -191,10 +368,8 @@ export interface SaveConfigResult {
 }
 
 export async function saveActiveConfig(config: VisualizerConfig): Promise<SaveConfigResult> {
+  const omittedBlobAssets = hasAnyBlobUrl(config);
   const sanitized = stripBlobUrlsForPersistence(normalizeConfig(config));
-  const omittedBlobAssets =
-    Boolean(config.backgroundUrl?.startsWith('blob:')) ||
-    Boolean(config.logoUrl?.startsWith('blob:'));
 
   if (isSupabaseConnected && supabase) {
     try {
@@ -303,6 +478,51 @@ export async function uploadAssetToSupabase(
   }
 }
 
+export async function uploadVizBlobToSupabase(
+  blob: Blob,
+  originalFilename: string,
+  importTimestamp: number
+): Promise<UploadAssetResult> {
+  if (!isSupabaseConnected || !supabase) {
+    return { url: null, uploadedToSupabase: false };
+  }
+
+  const hasExt = /\.(png|jpe?g|webp|gif)$/i.test(originalFilename);
+  const ext = hasExt ? '' : extensionForMime(blob.type);
+  const safeName = sanitizeFilename(originalFilename) + ext;
+  const path = `viz-imports/${importTimestamp}/${safeName}`;
+
+  try {
+    const { error: uploadError } = await supabase.storage
+      .from(STORAGE_BUCKET)
+      .upload(path, blob, {
+        cacheControl: '3600',
+        upsert: true,
+        contentType: blob.type || 'image/png',
+      });
+
+    if (uploadError) {
+      return {
+        url: null,
+        uploadedToSupabase: false,
+        error: uploadError.message,
+      };
+    }
+
+    const { data } = supabase.storage.from(STORAGE_BUCKET).getPublicUrl(path);
+    return {
+      url: data.publicUrl,
+      uploadedToSupabase: true,
+    };
+  } catch (err) {
+    return {
+      url: null,
+      uploadedToSupabase: false,
+      error: err instanceof Error ? err.message : 'Upload failed',
+    };
+  }
+}
+
 export async function fetchUploadLogs(limit = 50): Promise<{
   logs: UploadLog[];
   error: string | null;
@@ -334,7 +554,7 @@ export async function fetchUploadLogs(limit = 50): Promise<{
   }
 }
 
-export function readFileAsDataUrl(file: File): Promise<string> {
+export function readFileAsDataUrl(file: Blob): Promise<string> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
     reader.onload = () => {

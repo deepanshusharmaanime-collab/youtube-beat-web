@@ -42,6 +42,8 @@ export interface AudioEngineControls {
 interface UseAudioEngineOptions {
   onError?: (message: string) => void;
   onInfo?: (message: string) => void;
+  bassBoost?: boolean;
+  bassGainDb?: number;
 }
 
 function createNoiseBuffer(ctx: AudioContext): AudioBuffer {
@@ -73,11 +75,17 @@ export function useAudioEngine(options: UseAudioEngineOptions = {}): AudioEngine
   const objectUrlRef = useRef<string | null>(null);
   const audioCtxRef = useRef<AudioContext | null>(null);
   const sourceNodeRef = useRef<MediaElementAudioSourceNode | null>(null);
+  const bassFilterRef = useRef<BiquadFilterNode | null>(null);
   const analyserRef = useRef<AnalyserNode | null>(null);
   const gainNodeRef = useRef<GainNode | null>(null);
   const freqBufferRef = useRef<Uint8Array<ArrayBuffer> | null>(null);
   const analyzerStateRef = useRef(createAnalyzerState());
   const noiseBufferRef = useRef<AudioBuffer | null>(null);
+  const bassBoostRef = useRef<boolean>(options.bassBoost ?? true);
+  const bassGainDbRef = useRef<number>(options.bassGainDb ?? 7);
+
+  bassBoostRef.current = options.bassBoost ?? true;
+  bassGainDbRef.current = options.bassGainDb ?? 7;
 
   // Demo beat scheduler refs
   const demoTimerRef = useRef<number | null>(null);
@@ -110,6 +118,7 @@ export function useAudioEngine(options: UseAudioEngineOptions = {}): AudioEngine
 
   const ensureAudioGraph = useCallback((): {
     ctx: AudioContext;
+    input: AudioNode;
     analyser: AnalyserNode;
     gain: GainNode;
   } => {
@@ -118,6 +127,11 @@ export function useAudioEngine(options: UseAudioEngineOptions = {}): AudioEngine
         window.AudioContext ||
         (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
       const ctx = new AudioCtxCtor();
+      const bassFilter = ctx.createBiquadFilter();
+      bassFilter.type = 'lowshelf';
+      bassFilter.frequency.value = 110;
+      bassFilter.gain.value = bassBoostRef.current ? bassGainDbRef.current : 0;
+
       const analyser = ctx.createAnalyser();
       analyser.fftSize = FFT_SIZE;
       analyser.smoothingTimeConstant = 0.8;
@@ -125,10 +139,12 @@ export function useAudioEngine(options: UseAudioEngineOptions = {}): AudioEngine
       const gain = ctx.createGain();
       gain.gain.value = isMutedRef.current ? 0 : volumeRef.current;
 
+      bassFilter.connect(analyser);
       analyser.connect(gain);
       gain.connect(ctx.destination);
 
       audioCtxRef.current = ctx;
+      bassFilterRef.current = bassFilter;
       analyserRef.current = analyser;
       gainNodeRef.current = gain;
       freqBufferRef.current = new Uint8Array(
@@ -144,6 +160,7 @@ export function useAudioEngine(options: UseAudioEngineOptions = {}): AudioEngine
 
     return {
       ctx,
+      input: bassFilterRef.current!,
       analyser: analyserRef.current!,
       gain: gainNodeRef.current!,
     };
@@ -186,21 +203,22 @@ export function useAudioEngine(options: UseAudioEngineOptions = {}): AudioEngine
 
   const connectElementSource = useCallback(() => {
     const el = attachAudioElement();
-    const { ctx, analyser } = ensureAudioGraph();
+    const { ctx, input } = ensureAudioGraph();
     if (!sourceNodeRef.current) {
       sourceNodeRef.current = ctx.createMediaElementSource(el);
-      sourceNodeRef.current.connect(analyser);
+      sourceNodeRef.current.connect(input);
     }
   }, [attachAudioElement, ensureAudioGraph]);
 
   const scheduleDemoStep = useCallback(
     (step: number, time: number) => {
       const ctx = audioCtxRef.current;
-      const analyser = analyserRef.current;
+      const inputNode = bassFilterRef.current ?? analyserRef.current;
       const noiseBuffer = noiseBufferRef.current;
-      if (!ctx || !analyser || !noiseBuffer) {
+      if (!ctx || !inputNode || !noiseBuffer) {
         return;
       }
+      const analyser = inputNode;
 
       const stepInBar = step % 16;
 
@@ -528,6 +546,13 @@ export function useAudioEngine(options: UseAudioEngineOptions = {}): AudioEngine
           // Ignore disconnect errors on unmount
         }
       }
+      if (bassFilterRef.current) {
+        try {
+          bassFilterRef.current.disconnect();
+        } catch {
+          // Ignore disconnect errors on unmount
+        }
+      }
       if (analyserRef.current) {
         try {
           analyserRef.current.disconnect();
@@ -549,6 +574,17 @@ export function useAudioEngine(options: UseAudioEngineOptions = {}): AudioEngine
       }
     };
   }, [stopDemoScheduler]);
+
+  // Real-time bass boost EQ update
+  useEffect(() => {
+    const filter = bassFilterRef.current;
+    const ctx = audioCtxRef.current;
+    if (!filter || !ctx) {
+      return;
+    }
+    const targetGain = options.bassBoost ?? true ? Math.max(0, Math.min(12, options.bassGainDb ?? 7)) : 0;
+    filter.gain.setTargetAtTime(targetGain, ctx.currentTime, 0.04);
+  }, [options.bassBoost, options.bassGainDb]);
 
   return {
     state: {

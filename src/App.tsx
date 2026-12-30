@@ -91,6 +91,8 @@ export default function App() {
   const audio = useAudioEngine({
     onError: (msg) => pushToast(msg, 'error'),
     onInfo: (msg) => pushToast(msg, 'info'),
+    bassBoost: config.bassBoost,
+    bassGainDb: config.bassGainDb,
   });
 
   const handleConfigChange = useCallback((patch: Partial<VisualizerConfig>) => {

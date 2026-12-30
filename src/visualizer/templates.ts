@@ -1002,6 +1002,563 @@ function renderGlitch(ctx: CanvasRenderingContext2D, s: RenderState): void {
   drawWatermark(ctx, s, primary);
 }
 
+// ---------------------------------------------------------------------------
+// 5. Custom AI-Cloned .viz Template Renderer
+// ---------------------------------------------------------------------------
+interface CustomVizScratch {
+  particles: Particle[];
+  shakeX: number;
+  shakeY: number;
+  shakeRot: number;
+  logoScale: number;
+  spawnAccum: number;
+  psInit: boolean;
+  psOrbs: Array<{ x: number; y: number; vx: number; vy: number; size: number; glyph: number; phase: number }>;
+}
+
+function getCustomVizScratch(scratch: Record<string, unknown>): CustomVizScratch {
+  if (!scratch.customViz) {
+    scratch.customViz = {
+      particles: createParticlePool(260),
+      shakeX: 0,
+      shakeY: 0,
+      shakeRot: 0,
+      logoScale: 1,
+      spawnAccum: 0,
+      psInit: false,
+      psOrbs: [],
+    } satisfies CustomVizScratch;
+  }
+  return scratch.customViz as CustomVizScratch;
+}
+
+function drawCustomOverlayLayer(
+  ctx: CanvasRenderingContext2D,
+  s: RenderState,
+  roles: readonly string[],
+  cx: number,
+  cy: number,
+  bass: number
+): void {
+  const cv = s.config.customViz;
+  const map = s.assets.overlays;
+  if (!cv || !map) {
+    return;
+  }
+  const minDim = Math.min(s.width, s.height);
+
+  for (let i = 0; i < cv.overlays.length; i += 1) {
+    const ov = cv.overlays[i];
+    if (!roles.includes(ov.role)) {
+      continue;
+    }
+    const img = (ov.url ? map[ov.url] : undefined) ?? map[ov.filename];
+    if (!img) {
+      continue;
+    }
+    const srcW =
+      'width' in img && typeof img.width === 'number' && img.width > 0 ? img.width : minDim;
+    const srcH =
+      'height' in img && typeof img.height === 'number' && img.height > 0 ? img.height : minDim;
+
+    const pulse = ov.beatReactive ? 1 + bass * 0.14 : 1;
+    let targetW = minDim * 0.72 * ov.scale * pulse;
+    if (ov.role === 'frame' || ov.role === 'texture') {
+      targetW = Math.max(s.width, s.height) * 0.92 * ov.scale * pulse;
+    } else if (ov.role === 'corner_fx' || ov.role === 'floating_icon') {
+      targetW = minDim * 0.3 * ov.scale * pulse;
+    }
+    const targetH = targetW * (srcH / srcW);
+
+    const ox = ov.x * s.width;
+    const oy = ov.y * s.height;
+    const drawX = Number.isFinite(ox) ? ox : cx;
+    const drawY = Number.isFinite(oy) ? oy : cy;
+
+    ctx.save();
+    ctx.globalAlpha = clamp(ov.opacity, 0.05, 1);
+    ctx.globalCompositeOperation = ov.blendMode;
+    ctx.drawImage(img, drawX - targetW * 0.5, drawY - targetH * 0.5, targetW, targetH);
+    ctx.restore();
+  }
+}
+
+function drawPhonkWingsSpectrum(
+  ctx: CanvasRenderingContext2D,
+  cx: number,
+  cy: number,
+  width: number,
+  minDim: number,
+  bass: number,
+  spectrum: Float32Array,
+  primary: Rgb,
+  secondary: Rgb,
+  glow: Rgb,
+  lineWidth: number,
+  glowBlur: number,
+  wingIntensity: number
+): void {
+  const halfSpan = width * 0.48;
+  const maxAmp = minDim * 0.25 * clamp(wingIntensity, 0.2, 2.0);
+  const sampleCount = 24;
+
+  const traceWing = (dir: -1 | 1, signY: -1 | 1) => {
+    const ptsX = new Float32Array(sampleCount + 1);
+    const ptsY = new Float32Array(sampleCount + 1);
+    for (let i = 0; i <= sampleCount; i += 1) {
+      const t = i / sampleCount;
+      const specIdx = Math.min(spectrum.length - 1, Math.floor(t * (spectrum.length * 0.7)));
+      const val = clamp(spectrum[specIdx], 0, 1);
+      // Iconic sweeping wing envelope tapering near center and far edge
+      const envelope = Math.sin(Math.pow(t, 0.78) * Math.PI);
+      const lift = (0.14 + val * 0.92 + bass * 0.24 * (1 - t * 0.6)) * envelope;
+      ptsX[i] = cx + dir * (minDim * 0.09 + t * (halfSpan - minDim * 0.09));
+      ptsY[i] = cy + signY * lift * maxAmp;
+    }
+
+    ctx.beginPath();
+    ctx.moveTo(cx + dir * minDim * 0.09, cy);
+    for (let i = 0; i < sampleCount; i += 1) {
+      const mx = (ptsX[i] + ptsX[i + 1]) * 0.5;
+      const my = (ptsY[i] + ptsY[i + 1]) * 0.5;
+      ctx.quadraticCurveTo(ptsX[i], ptsY[i], mx, my);
+    }
+    ctx.lineTo(ptsX[sampleCount], cy);
+  };
+
+  for (const dir of [-1, 1] as const) {
+    // Dark inner fill for crisp Avee contrast
+    ctx.save();
+    ctx.beginPath();
+    traceWing(dir, -1);
+    for (let i = sampleCount; i >= 0; i -= 1) {
+      const t = i / sampleCount;
+      const specIdx = Math.min(spectrum.length - 1, Math.floor(t * (spectrum.length * 0.7)));
+      const val = clamp(spectrum[specIdx], 0, 1);
+      const envelope = Math.sin(Math.pow(t, 0.78) * Math.PI);
+      const lift = (0.14 + val * 0.92 + bass * 0.24 * (1 - t * 0.6)) * envelope;
+      const x = cx + dir * (minDim * 0.09 + t * (halfSpan - minDim * 0.09));
+      const y = cy + lift * maxAmp;
+      ctx.lineTo(x, y);
+    }
+    ctx.closePath();
+    const fillGrad = ctx.createLinearGradient(cx, cy - maxAmp, cx, cy + maxAmp);
+    fillGrad.addColorStop(0, rgba(secondary, 0.32));
+    fillGrad.addColorStop(0.5, 'rgba(6, 3, 14, 0.72)');
+    fillGrad.addColorStop(1, rgba(secondary, 0.32));
+    ctx.fillStyle = fillGrad;
+    ctx.fill();
+    ctx.restore();
+
+    for (const signY of [-1, 1] as const) {
+      // Outer neon glow stroke
+      ctx.save();
+      ctx.lineCap = 'round';
+      ctx.lineJoin = 'round';
+      traceWing(dir, signY);
+      ctx.strokeStyle = rgba(primary, 0.92);
+      ctx.lineWidth = lineWidth;
+      ctx.shadowColor = rgba(glow, 0.95);
+      ctx.shadowBlur = glowBlur;
+      ctx.stroke();
+
+      // Crisp bright white inner core
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.95)';
+      ctx.lineWidth = Math.max(1.5, lineWidth * 0.28);
+      ctx.shadowColor = 'rgba(255, 255, 255, 0.9)';
+      ctx.shadowBlur = Math.max(3, glowBlur * 0.3);
+      ctx.stroke();
+      ctx.restore();
+    }
+  }
+}
+
+function drawPlaystationOrbs(
+  ctx: CanvasRenderingContext2D,
+  cs: CustomVizScratch,
+  width: number,
+  height: number,
+  dt: number,
+  time: number,
+  bass: number,
+  glow: Rgb,
+  rng: () => number
+): void {
+  const minDim = Math.min(width, height);
+  if (!cs.psInit) {
+    cs.psOrbs = [];
+    for (let i = 0; i < 8; i += 1) {
+      cs.psOrbs.push({
+        x: (0.1 + rng() * 0.8) * width,
+        y: (0.1 + rng() * 0.8) * height,
+        vx: (rng() - 0.5) * width * 0.03,
+        vy: -height * (0.012 + rng() * 0.025),
+        size: minDim * (0.024 + rng() * 0.024),
+        glyph: i % 4,
+        phase: rng() * TWO_PI,
+      });
+    }
+    cs.psInit = true;
+  }
+
+  ctx.save();
+  ctx.globalCompositeOperation = 'screen';
+  for (let i = 0; i < cs.psOrbs.length; i += 1) {
+    const o = cs.psOrbs[i];
+    o.x += (o.vx + Math.sin(time * 0.9 + o.phase) * minDim * 0.01) * dt;
+    o.y += o.vy * dt;
+    if (o.y < -o.size * 2) {
+      o.y = height + o.size * 1.5;
+      o.x = (0.1 + rng() * 0.8) * width;
+    }
+    const pulse = 1 + bass * 0.22;
+    const r = o.size * pulse;
+    const grad = ctx.createRadialGradient(o.x, o.y, r * 0.1, o.x, o.y, r);
+    grad.addColorStop(0, rgba(glow, 0.36));
+    grad.addColorStop(1, 'rgba(0,0,0,0)');
+    ctx.fillStyle = grad;
+    ctx.beginPath();
+    ctx.arc(o.x, o.y, r, 0, TWO_PI);
+    ctx.fill();
+
+    // Subtle geometric symbol inside orb
+    ctx.strokeStyle = 'rgba(255,255,255,0.45)';
+    ctx.lineWidth = Math.max(1.2, r * 0.09);
+    const s = r * 0.36;
+    ctx.beginPath();
+    if (o.glyph === 0) {
+      ctx.arc(o.x, o.y, s, 0, TWO_PI);
+    } else if (o.glyph === 1) {
+      ctx.moveTo(o.x, o.y - s);
+      ctx.lineTo(o.x + s, o.y + s * 0.85);
+      ctx.lineTo(o.x - s, o.y + s * 0.85);
+      ctx.closePath();
+    } else if (o.glyph === 2) {
+      ctx.rect(o.x - s * 0.85, o.y - s * 0.85, s * 1.7, s * 1.7);
+    } else {
+      ctx.moveTo(o.x - s * 0.8, o.y - s * 0.8);
+      ctx.lineTo(o.x + s * 0.8, o.y + s * 0.8);
+      ctx.moveTo(o.x + s * 0.8, o.y - s * 0.8);
+      ctx.lineTo(o.x - s * 0.8, o.y + s * 0.8);
+    }
+    ctx.stroke();
+  }
+  ctx.restore();
+}
+
+function renderCustomViz(ctx: CanvasRenderingContext2D, s: RenderState): void {
+  const { width, height, dt, time, bass, treble, energy, beat, beatStrength, spectrum, config, assets, rng } = s;
+  const cv = config.customViz;
+  if (!cv) {
+    renderPhonk(ctx, s);
+    return;
+  }
+
+  const minDim = Math.min(width, height);
+  const cx = width * 0.5;
+  const cy = height * 0.46;
+  const primary = hexToRgb(config.primaryColor || '#c084fc');
+  const secondary = hexToRgb(config.secondaryColor || '#7e22ce');
+  const glow = hexToRgb(config.glowColor || '#a855f7');
+  const bgTint = hexToRgb(cv.bgTintColor || '#6b21a8');
+  const cs = getCustomVizScratch(s.scratch);
+
+  const shakeAmount = (config.shakeIntensity / 100) * (cv.effects.bassShake / 100 + 0.35);
+  const shakeScale = clamp(shakeAmount, 0, 1.2) * (minDim / 1080) * 24;
+  if (beat) {
+    const kick = clamp(0.4 + beatStrength * 0.75, 0.35, 1.15);
+    cs.shakeX = (rng() * 2 - 1) * shakeScale * kick;
+    cs.shakeY = (rng() * 2 - 1) * shakeScale * kick;
+    cs.shakeRot = (rng() * 2 - 1) * 0.012 * clamp(shakeAmount, 0, 1) * kick;
+  }
+  const decay = Math.exp(-dt * 12);
+  cs.shakeX *= decay;
+  cs.shakeY *= decay;
+  cs.shakeRot *= decay;
+
+  const targetScale = 1 + bass * 0.16;
+  cs.logoScale += (targetScale - cs.logoScale) * clamp(dt * 15, 0.1, 1);
+
+  ctx.save();
+  ctx.translate(width * 0.5 + cs.shakeX, height * 0.5 + cs.shakeY);
+  ctx.rotate(cs.shakeRot);
+  ctx.translate(-width * 0.5, -height * 0.5);
+
+  // 1. Background with optional grayscale + tint color multiply/screen
+  const bgSource =
+    (cv.bgGrayscaleTint ? assets.grayBackground : undefined) ??
+    assets.rawBackground ??
+    assets.background;
+  const bgScale = 1.05 + bass * 0.06;
+
+  if (bgSource) {
+    drawCoverImage(ctx, bgSource, width, height, bgScale);
+    if (cv.bgGrayscaleTint) {
+      ctx.save();
+      ctx.globalCompositeOperation = 'multiply';
+      ctx.fillStyle = rgba(bgTint, 0.72);
+      ctx.fillRect(-width * 0.1, -height * 0.1, width * 1.2, height * 1.2);
+      ctx.restore();
+
+      ctx.save();
+      ctx.globalCompositeOperation = 'screen';
+      ctx.fillStyle = rgba(bgTint, 0.16 + bass * 0.12);
+      ctx.fillRect(-width * 0.1, -height * 0.1, width * 1.2, height * 1.2);
+      ctx.restore();
+    }
+    ctx.fillStyle = 'rgba(5, 3, 12, 0.42)';
+    ctx.fillRect(-width * 0.1, -height * 0.1, width * 1.2, height * 1.2);
+  } else {
+    const bg = ctx.createRadialGradient(cx, cy, minDim * 0.06, cx, cy, Math.hypot(width, height) * 0.68);
+    bg.addColorStop(0, rgba(mixRgb(bgTint, glow, 0.35), 0.36 + bass * 0.14));
+    bg.addColorStop(0.55, '#0b0616');
+    bg.addColorStop(1, '#040208');
+    ctx.fillStyle = bg;
+    ctx.fillRect(-width * 0.1, -height * 0.1, width * 1.2, height * 1.2);
+  }
+
+  // 2. Back overlay layers (texture, frame)
+  drawCustomOverlayLayer(ctx, s, ['texture', 'frame'], cx, cy, bass);
+
+  // 3. Particle systems (sparks | orbs | embers | none)
+  if (cv.effects.particleType !== 'none') {
+    const densityRatio = clamp(
+      (config.particleDensity * 0.6 + cv.effects.particleDensity * 0.4) / 100,
+      0,
+      1
+    );
+    const maxActive = Math.round(densityRatio * 170);
+    const spawnRate = densityRatio * (18 + bass * 38);
+    cs.spawnAccum += dt * spawnRate;
+
+    let activeCount = 0;
+    for (let i = 0; i < cs.particles.length; i += 1) {
+      if (cs.particles[i].active) activeCount += 1;
+    }
+    while (cs.spawnAccum >= 1 && activeCount < maxActive) {
+      if (cv.effects.particleType === 'orbs') {
+        spawnStardustParticle(cs.particles, width, height, rng, true);
+      } else {
+        spawnEmberParticle(cs.particles, width, height, bass, rng);
+      }
+      cs.spawnAccum -= 1;
+      activeCount += 1;
+    }
+    cs.spawnAccum = Math.min(cs.spawnAccum, 4);
+
+    ctx.save();
+    ctx.globalCompositeOperation = 'lighter';
+    for (let i = 0; i < cs.particles.length; i += 1) {
+      const p = cs.particles[i];
+      if (!p.active) continue;
+      p.life -= dt;
+      if (p.life <= 0) {
+        p.active = false;
+        continue;
+      }
+      p.x += (p.vx + Math.sin(time * 2.2 + p.phase) * minDim * 0.025) * dt;
+      p.y += p.vy * dt;
+      const t = p.life / p.maxLife;
+      const col =
+        cv.effects.particleType === 'embers'
+          ? mixRgb({ r: 255, g: 77, b: 0 }, { r: 255, g: 224, b: 96 }, p.hueMix)
+          : mixRgb(primary, { r: 255, g: 255, b: 255 }, p.hueMix * 0.65);
+
+      if (cv.effects.particleType === 'sparks') {
+        ctx.strokeStyle = rgba(col, t * 0.9);
+        ctx.lineWidth = Math.max(1.2, p.size * 0.55);
+        ctx.beginPath();
+        ctx.moveTo(p.x, p.y);
+        ctx.lineTo(p.x - p.vx * 0.04, p.y - p.vy * 0.045);
+        ctx.stroke();
+      } else if (cv.effects.particleType === 'orbs') {
+        const orbR = Math.max(1.5, p.size * (1.2 + Math.sin(time * 2.5 + p.phase) * 0.35));
+        const g = ctx.createRadialGradient(p.x, p.y, 0, p.x, p.y, orbR * 2.1);
+        g.addColorStop(0, rgba(col, t * 0.55));
+        g.addColorStop(1, 'rgba(0,0,0,0)');
+        ctx.fillStyle = g;
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, orbR * 2.1, 0, TWO_PI);
+        ctx.fill();
+      } else {
+        ctx.fillStyle = rgba(col, t * 0.85);
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, Math.max(0.6, p.size * t), 0, TWO_PI);
+        ctx.fill();
+      }
+    }
+    ctx.restore();
+  }
+
+  // Optional PlayStation-style floating orbs
+  if (cv.effects.showPlaystationOrbs) {
+    drawPlaystationOrbs(ctx, cs, width, height, dt, time, bass, glow, rng);
+  }
+
+  // 4. Ring glow overlay layer behind spectrum
+  drawCustomOverlayLayer(ctx, s, ['ring_glow'], cx, cy, bass);
+
+  // 5. Spectrum Renderer (4 styles)
+  const scaledLineW = Math.max(2, (cv.spectrumConfig.lineWidth / 1080) * minDim);
+  const scaledGlow = Math.max(4, (cv.spectrumConfig.glowIntensity / 1080) * minDim * 1.4);
+  const logoRadius = minDim * 0.162 * cs.logoScale;
+
+  if (cv.spectrumStyle === 'phonk-wings') {
+    drawPhonkWingsSpectrum(
+      ctx,
+      cx,
+      cy,
+      width,
+      minDim,
+      bass,
+      spectrum,
+      primary,
+      secondary,
+      glow,
+      scaledLineW,
+      scaledGlow,
+      cv.spectrumConfig.wingIntensity
+    );
+  } else if (cv.spectrumStyle === 'neon-ring') {
+    const waveBase = logoRadius * 1.24;
+    const waveAmp = minDim * (0.14 + bass * 0.08) * cv.spectrumConfig.wingIntensity;
+    ctx.save();
+    traceClosedSmoothWaveform(ctx, cx, cy, waveBase, waveAmp, spectrum, time * 0.18);
+    ctx.strokeStyle = rgba(primary, 0.96);
+    ctx.lineWidth = Math.max(2, scaledLineW * 0.72);
+    ctx.shadowColor = rgba(glow, 0.92);
+    ctx.shadowBlur = scaledGlow;
+    ctx.stroke();
+    ctx.strokeStyle = 'rgba(255,255,255,0.85)';
+    ctx.lineWidth = Math.max(1.2, scaledLineW * 0.22);
+    ctx.stroke();
+    ctx.restore();
+  } else if (cv.spectrumStyle === 'dual-bars') {
+    const barCount = Math.max(16, Math.min(96, cv.spectrumConfig.barCount));
+    const stripW = width * 0.84;
+    const startX = (width - stripW) * 0.5;
+    const cellW = stripW / barCount;
+    const barW = Math.max(2, cellW * 0.58);
+    const maxLen = minDim * 0.18 * cv.spectrumConfig.wingIntensity;
+    ctx.save();
+    ctx.shadowColor = rgba(glow, 0.9);
+    ctx.shadowBlur = scaledGlow * 0.8;
+    for (let i = 0; i < barCount; i += 1) {
+      const mirrorIdx =
+        cv.spectrumConfig.mirrored
+          ? i < barCount / 2
+            ? Math.floor(((barCount / 2 - 1 - i) / (barCount / 2)) * (spectrum.length - 1))
+            : Math.floor(((i - barCount / 2) / (barCount / 2)) * (spectrum.length - 1))
+          : Math.floor((i / (barCount - 1)) * (spectrum.length - 1));
+      const val = clamp(spectrum[Math.max(0, Math.min(spectrum.length - 1, mirrorIdx))], 0, 1);
+      const len = minDim * 0.015 + val * maxLen * (0.85 + bass * 0.3);
+      const grad = ctx.createLinearGradient(0, cy - len, 0, cy + len);
+      grad.addColorStop(0, rgba(primary, 0.96));
+      grad.addColorStop(0.5, rgba(secondary, 0.9));
+      grad.addColorStop(1, rgba(primary, 0.96));
+      ctx.fillStyle = grad;
+      ctx.fillRect(startX + i * cellW, cy - len, barW, len * 2);
+    }
+    ctx.restore();
+  } else {
+    // mirror-wave
+    const samples = 48;
+    const startX = width * 0.05;
+    const spanW = width * 0.9;
+    const maxAmp = minDim * 0.2 * cv.spectrumConfig.wingIntensity;
+    ctx.save();
+    ctx.beginPath();
+    for (let i = 0; i <= samples; i += 1) {
+      const t = i / samples;
+      const specPos = Math.abs(t - 0.5) * 2;
+      const val = clamp(spectrum[Math.floor(specPos * (spectrum.length - 1))] ?? 0, 0, 1);
+      const env = Math.sin(t * Math.PI);
+      const x = startX + t * spanW;
+      const y = cy - (0.04 + val) * maxAmp * env;
+      if (i === 0) ctx.moveTo(x, y);
+      else ctx.lineTo(x, y);
+    }
+    for (let i = samples; i >= 0; i -= 1) {
+      const t = i / samples;
+      const specPos = Math.abs(t - 0.5) * 2;
+      const val = clamp(spectrum[Math.floor(specPos * (spectrum.length - 1))] ?? 0, 0, 1);
+      const env = Math.sin(t * Math.PI);
+      const x = startX + t * spanW;
+      const y = cy + (0.04 + val) * maxAmp * env;
+      ctx.lineTo(x, y);
+    }
+    ctx.closePath();
+    ctx.fillStyle = rgba(secondary, 0.28);
+    ctx.fill();
+    ctx.strokeStyle = rgba(primary, 0.95);
+    ctx.lineWidth = Math.max(2, scaledLineW * 0.72);
+    ctx.shadowColor = rgba(glow, 0.95);
+    ctx.shadowBlur = scaledGlow;
+    ctx.stroke();
+    ctx.strokeStyle = 'rgba(255,255,255,0.9)';
+    ctx.lineWidth = Math.max(1.2, scaledLineW * 0.22);
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  // Optional inner pulsing ring
+  if (cv.spectrumConfig.hasInnerRing) {
+    ctx.save();
+    ctx.beginPath();
+    ctx.arc(cx, cy, logoRadius * 1.13, 0, TWO_PI);
+    ctx.strokeStyle = rgba(primary, 0.5 + treble * 0.35);
+    ctx.lineWidth = Math.max(1.5, minDim * 0.005);
+    ctx.shadowColor = rgba(glow, 0.85);
+    ctx.shadowBlur = Math.max(6, scaledGlow * 0.55);
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  // 6. Center circular glossy frame with extracted logo
+  const halo = ctx.createRadialGradient(cx, cy, logoRadius * 0.7, cx, cy, logoRadius * 1.9);
+  halo.addColorStop(0, rgba(glow, 0.45 + bass * 0.22));
+  halo.addColorStop(1, 'rgba(0,0,0,0)');
+  ctx.fillStyle = halo;
+  ctx.beginPath();
+  ctx.arc(cx, cy, logoRadius * 1.9, 0, TWO_PI);
+  ctx.fill();
+
+  renderLogoSafe(
+    ctx,
+    cx,
+    cy,
+    logoRadius,
+    assets.logo,
+    primary,
+    time,
+    energy,
+    Math.max(2.5, minDim * 0.009)
+  );
+
+  // Glossy specular sheen over top half of center logo
+  ctx.save();
+  ctx.beginPath();
+  ctx.arc(cx, cy, logoRadius * 0.96, 0, TWO_PI);
+  ctx.clip();
+  const sheen = ctx.createLinearGradient(cx, cy - logoRadius, cx, cy + logoRadius * 0.25);
+  sheen.addColorStop(0, 'rgba(255, 255, 255, 0.26)');
+  sheen.addColorStop(0.55, 'rgba(255, 255, 255, 0.04)');
+  sheen.addColorStop(1, 'rgba(255, 255, 255, 0)');
+  ctx.fillStyle = sheen;
+  ctx.beginPath();
+  ctx.ellipse(cx, cy - logoRadius * 0.35, logoRadius * 0.95, logoRadius * 0.65, 0, 0, TWO_PI);
+  ctx.fill();
+  ctx.restore();
+
+  // 7. Foreground overlay layers (corner_fx, floating_icon)
+  drawCustomOverlayLayer(ctx, s, ['corner_fx', 'floating_icon'], cx, cy, bass);
+
+  ctx.restore();
+
+  drawVignette(ctx, width, height, 0.5);
+  drawWatermark(ctx, s, glow);
+}
+
 export const TEMPLATES: Record<TemplateId, TemplateDefinition> = {
   phonk: {
     id: 'phonk',
@@ -1030,6 +1587,13 @@ export const TEMPLATES: Record<TemplateId, TemplateDefinition> = {
     description: 'RGB split hits, sharp bars & slice flicker',
     accentHex: '#8b5cf6',
     render: renderGlitch,
+  },
+  'custom-viz': {
+    id: 'custom-viz',
+    name: 'Custom .viz Clone',
+    description: 'AI-replicated Avee Player template',
+    accentHex: '#a855f7',
+    render: renderCustomViz,
   },
 };
 
