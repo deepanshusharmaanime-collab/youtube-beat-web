@@ -47,6 +47,8 @@ function normalizeConfig(raw = {}) {
     logoUrl: raw.logoUrl || raw.centerLogoUrl || raw.logoImage || raw.assets?.logo || '',
     channelName: raw.channelName || raw.brandName || raw.subtitle || 'Nyxora Beats',
     sensitivity: Number(raw.sensitivity ?? raw.bassSensitivity ?? 1.35),
+    bassBoost: raw.bassBoost !== false, // default ON
+    bassGainDb: Number(raw.bassGainDb ?? 7), // +7 dB punchy Phonk bass
     descriptionFooter:
       raw.youtubeDescription ||
       raw.description ||
@@ -87,6 +89,23 @@ async function downloadDriveFile(fileId, destPath) {
     dest.on('error', reject);
     res.data.on('error', reject);
   });
+}
+
+function processAudio(inputPath, outputPath, cfg) {
+  if (!cfg.bassBoost) {
+    fs.copyFileSync(inputPath, outputPath);
+    return;
+  }
+  const gain = Math.max(0, Math.min(14, cfg.bassGainDb || 7));
+  console.log(`Applying Phonk Bass Boost (+${gain} dB)...`);
+  execFileSync('ffmpeg', [
+    '-y',
+    '-i', inputPath,
+    '-af', `bass=g=${gain}:f=100:w=0.6,alimiter=limit=0.95`,
+    '-c:a', 'aac',
+    '-b:a', '192k',
+    outputPath,
+  ], { stdio: 'ignore' });
 }
 
 function getAudioDuration(filePath) {
@@ -198,7 +217,6 @@ const minDim = Math.min(W, H);
 
 let bgImg = null, logoImg = null;
 
-// Floating neon sparks
 const sparks = Array.from({ length: 42 }, () => ({
   x: Math.random() * W,
   y: Math.random() * H,
@@ -208,7 +226,6 @@ const sparks = Array.from({ length: 42 }, () => ({
   a: 0.35 + Math.random() * 0.65,
 }));
 
-// PlayStation-style glowing orbs below the center circle
 const orbs = [
   { dx: -0.28, dy: 0.21, shape: 'triangle', phase: 0.0, size: 0.044, bright: 1.0 },
   { dx: -0.11, dy: 0.17, shape: 'circle',   phase: 1.1, size: 0.042, bright: 0.65 },
@@ -238,8 +255,6 @@ window.initAssets = async () => {
 function drawOrb(x, y, r, shape, glowAlpha) {
   ctx.save();
   ctx.translate(x, y);
-
-  // Outer purple halo
   const halo = ctx.createRadialGradient(0, 0, r * 0.2, 0, 0, r * 1.9);
   halo.addColorStop(0, 'rgba(232, 121, 249, ' + (0.65 * glowAlpha) + ')');
   halo.addColorStop(0.5, 'rgba(168, 85, 247, ' + (0.35 * glowAlpha) + ')');
@@ -249,15 +264,13 @@ function drawOrb(x, y, r, shape, glowAlpha) {
   ctx.arc(0, 0, r * 1.9, 0, Math.PI * 2);
   ctx.fill();
 
-  // Orb body
   ctx.beginPath();
   ctx.arc(0, 0, r, 0, Math.PI * 2);
   ctx.fillStyle = 'rgba(233, 213, 255, ' + (0.85 * glowAlpha) + ')';
   ctx.shadowBlur = 24;
-  ctx.shadowColor = '#c026d3';
+  ctx.shadowColor = CFG.glowColor;
   ctx.fill();
 
-  // Inner symbol (dark purple stroke)
   ctx.shadowBlur = 0;
   ctx.strokeStyle = '#3b0764';
   ctx.lineWidth = Math.max(3, r * 0.14);
@@ -267,23 +280,13 @@ function drawOrb(x, y, r, shape, glowAlpha) {
 
   ctx.beginPath();
   if (shape === 'triangle') {
-    ctx.moveTo(-s, -s * 0.65);
-    ctx.lineTo(s, -s * 0.65);
-    ctx.lineTo(0, s * 0.95);
-    ctx.closePath();
+    ctx.moveTo(-s, -s * 0.65); ctx.lineTo(s, -s * 0.65); ctx.lineTo(0, s * 0.95); ctx.closePath();
   } else if (shape === 'circle') {
     ctx.arc(0, 0, s * 0.85, 0, Math.PI * 2);
   } else if (shape === 'diamond') {
-    ctx.moveTo(0, -s);
-    ctx.lineTo(s, 0);
-    ctx.lineTo(0, s);
-    ctx.lineTo(-s, 0);
-    ctx.closePath();
+    ctx.moveTo(0, -s); ctx.lineTo(s, 0); ctx.lineTo(0, s); ctx.lineTo(-s, 0); ctx.closePath();
   } else {
-    ctx.moveTo(-s, 0);
-    ctx.lineTo(s, 0);
-    ctx.moveTo(0, -s);
-    ctx.lineTo(0, s);
+    ctx.moveTo(-s, 0); ctx.lineTo(s, 0); ctx.moveTo(0, -s); ctx.lineTo(0, s);
   }
   ctx.stroke();
   ctx.restore();
@@ -306,11 +309,9 @@ function drawSmoothClosedCurve(points) {
   ctx.closePath();
 }
 
-window.renderFrame = (bars, bass, t) => {
-  // 1. Deep purple-tinted background with bass zoom & shake
+function drawBackground(bass, t) {
   ctx.fillStyle = '#090312';
   ctx.fillRect(0, 0, W, H);
-
   if (bgImg) {
     const scale = Math.max(W / bgImg.width, H / bgImg.height) * (1.04 + bass * 0.07);
     const dw = bgImg.width * scale;
@@ -322,32 +323,31 @@ window.renderFrame = (bars, bass, t) => {
     ctx.drawImage(bgImg, (W - dw) / 2 + shakeX, (H - dh) / 2 + shakeY, dw, dh);
     ctx.restore();
 
-    // Signature Avee Phonk deep purple tint overlay
     ctx.save();
     ctx.globalCompositeOperation = 'multiply';
-    ctx.fillStyle = '#6b21a8';
+    ctx.fillStyle = CFG.secondaryColor;
     ctx.fillRect(0, 0, W, H);
     ctx.globalCompositeOperation = 'screen';
-    ctx.fillStyle = 'rgba(126, 34, 206, 0.28)';
+    ctx.fillStyle = 'rgba(126, 34, 206, 0.25)';
     ctx.fillRect(0, 0, W, H);
     ctx.restore();
   } else {
     const grad = ctx.createRadialGradient(cx, cy * 0.8, minDim * 0.05, cx, cy, Math.max(W, H) * 0.75);
-    grad.addColorStop(0, '#4c1d95');
+    grad.addColorStop(0, CFG.secondaryColor);
     grad.addColorStop(0.5, '#1e0b36');
     grad.addColorStop(1, '#07020e');
     ctx.fillStyle = grad;
     ctx.fillRect(0, 0, W, H);
   }
 
-  // Vignette
   const vig = ctx.createRadialGradient(cx, cy, minDim * 0.2, cx, cy, Math.max(W, H) * 0.72);
   vig.addColorStop(0, 'rgba(12, 4, 24, 0.08)');
   vig.addColorStop(1, 'rgba(5, 2, 12, 0.84)');
   ctx.fillStyle = vig;
   ctx.fillRect(0, 0, W, H);
+}
 
-  // 2. Flying neon purple sparks
+function drawSparks(bass) {
   for (const p of sparks) {
     p.x += p.vx * (1 + bass * 4);
     p.y += p.vy * (1 + bass * 5);
@@ -358,7 +358,7 @@ window.renderFrame = (bars, bass, t) => {
     ctx.save();
     ctx.strokeStyle = '#f5d0fe';
     ctx.shadowBlur = 14;
-    ctx.shadowColor = '#a855f7';
+    ctx.shadowColor = CFG.glowColor;
     ctx.lineWidth = 3.5;
     ctx.lineCap = 'round';
     ctx.globalAlpha = p.a * (0.5 + bass * 0.5);
@@ -368,81 +368,9 @@ window.renderFrame = (bars, bass, t) => {
     ctx.stroke();
     ctx.restore();
   }
+}
 
-  // 3. PlayStation-style glowing orbs (behind/below the wing ring)
-  for (let i = 0; i < orbs.length; i++) {
-    const o = orbs[i];
-    const barVal = bars[(i * 4) % bars.length];
-    const floatY = Math.sin(t * 2.4 + o.phase) * (minDim * 0.012);
-    const ox = cx + o.dx * minDim;
-    const oy = cy + o.dy * minDim + floatY;
-    const r = minDim * o.size * (0.92 + bass * 0.22 + barVal * 0.14);
-    drawOrb(ox, oy, r, o.shape, o.bright * (0.78 + bass * 0.22));
-  }
-
-  // 4. Symmetrical Mirrored Phonk Wing-Wave Spectrum
-  const baseR = minDim * (0.245 + bass * 0.025);
-  const halfPts = 36;
-  const outerPts = [];
-  const innerPts = [];
-
-  // Build mirrored right side (top -> bottom) then left side (bottom -> top)
-  for (let side = 0; side < 2; side++) {
-    for (let i = 0; i < halfPts; i++) {
-      const idx = side === 0 ? i : halfPts - 1 - i;
-      const u = idx / (halfPts - 1); // 0 = top, 1 = bottom
-      const angle = side === 0
-        ? -Math.PI / 2 + u * Math.PI
-        : Math.PI / 2 + (1 - u) * Math.PI;
-
-      // Wing-shape envelope: massive lobes on upper-sides (u ~ 0.18 - 0.52), tight at top & bottom
-      const wingEnv = Math.pow(Math.sin(Math.pow(u, 0.72) * Math.PI), 1.45);
-      const earBoost = Math.exp(-Math.pow((u - 0.28) / 0.18, 2)) * 1.15;
-      const barIndex = Math.min(bars.length - 1, Math.floor(u * (bars.length * 0.85)));
-      const audioVal = bars[barIndex];
-
-      const flare = minDim * (0.015 + (wingEnv * 0.21 + earBoost * 0.17) * (0.42 + audioVal * 0.78 + bass * 0.35));
-      const rOuter = baseR + flare;
-      const rInner = baseR + flare * 0.78;
-
-      outerPts.push({ x: cx + Math.cos(angle) * rOuter, y: cy + Math.sin(angle) * rOuter });
-      innerPts.push({ x: cx + Math.cos(angle) * rInner, y: cy + Math.sin(angle) * rInner });
-    }
-  }
-
-  // Dark wing fill
-  ctx.save();
-  drawSmoothClosedCurve(outerPts);
-  ctx.fillStyle = 'rgba(7, 2, 14, 0.88)';
-  ctx.shadowBlur = 45;
-  ctx.shadowColor = '#a855f7';
-  ctx.fill();
-
-  // Outer electric purple neon glow
-  ctx.lineWidth = minDim * 0.024;
-  ctx.strokeStyle = '#a855f7';
-  ctx.shadowBlur = 38;
-  ctx.shadowColor = '#c026d3';
-  ctx.stroke();
-
-  // Bright white-lavender hot core
-  ctx.lineWidth = minDim * 0.010;
-  ctx.strokeStyle = '#fdf4ff';
-  ctx.shadowBlur = 14;
-  ctx.shadowColor = '#f0abfc';
-  ctx.stroke();
-
-  // Secondary inner parallel wave line
-  drawSmoothClosedCurve(innerPts);
-  ctx.lineWidth = minDim * 0.0045;
-  ctx.strokeStyle = 'rgba(233, 213, 255, 0.72)';
-  ctx.shadowBlur = 12;
-  ctx.shadowColor = '#a855f7';
-  ctx.stroke();
-  ctx.restore();
-
-  // 5. Center Dark Glossy Circle + Logo
-  const logoR = baseR * 0.94;
+function drawCenterLogo(logoR) {
   ctx.save();
   ctx.beginPath();
   ctx.arc(cx, cy, logoR, 0, Math.PI * 2);
@@ -457,36 +385,145 @@ window.renderFrame = (bars, bass, t) => {
     ctx.drawImage(logoImg, cx - (logoImg.width * s) / 2, cy - (logoImg.height * s) / 2, logoImg.width * s, logoImg.height * s);
     ctx.restore();
   } else {
-    ctx.fillStyle = '#c084fc';
+    ctx.fillStyle = CFG.primaryColor;
     ctx.shadowBlur = 22;
-    ctx.shadowColor = '#a855f7';
+    ctx.shadowColor = CFG.glowColor;
     ctx.font = '900 ' + Math.round(logoR * 0.34) + 'px sans-serif';
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
     ctx.fillText(CFG.channelName.slice(0, 10).toUpperCase(), cx, cy);
   }
 
-  // Crisp glowing inner rim
   ctx.beginPath();
   ctx.arc(cx, cy, logoR, 0, Math.PI * 2);
   ctx.lineWidth = 5;
   ctx.strokeStyle = '#e9d5ff';
   ctx.shadowBlur = 20;
-  ctx.shadowColor = '#a855f7';
+  ctx.shadowColor = CFG.glowColor;
+  ctx.stroke();
+  ctx.restore();
+}
+
+function drawPhonkWings(bars, bass, t) {
+  for (let i = 0; i < orbs.length; i++) {
+    const o = orbs[i];
+    const barVal = bars[(i * 4) % bars.length];
+    const floatY = Math.sin(t * 2.4 + o.phase) * (minDim * 0.012);
+    const ox = cx + o.dx * minDim;
+    const oy = cy + o.dy * minDim + floatY;
+    const r = minDim * o.size * (0.92 + bass * 0.22 + barVal * 0.14);
+    drawOrb(ox, oy, r, o.shape, o.bright * (0.78 + bass * 0.22));
+  }
+
+  const baseR = minDim * (0.245 + bass * 0.025);
+  const halfPts = 36;
+  const outerPts = [], innerPts = [];
+  for (let side = 0; side < 2; side++) {
+    for (let i = 0; i < halfPts; i++) {
+      const idx = side === 0 ? i : halfPts - 1 - i;
+      const u = idx / (halfPts - 1);
+      const angle = side === 0 ? -Math.PI / 2 + u * Math.PI : Math.PI / 2 + (1 - u) * Math.PI;
+      const wingEnv = Math.pow(Math.sin(Math.pow(u, 0.72) * Math.PI), 1.45);
+      const earBoost = Math.exp(-Math.pow((u - 0.28) / 0.18, 2)) * 1.15;
+      const barIndex = Math.min(bars.length - 1, Math.floor(u * (bars.length * 0.85)));
+      const audioVal = bars[barIndex];
+      const flare = minDim * (0.015 + (wingEnv * 0.21 + earBoost * 0.17) * (0.42 + audioVal * 0.78 + bass * 0.35));
+      outerPts.push({ x: cx + Math.cos(angle) * (baseR + flare), y: cy + Math.sin(angle) * (baseR + flare) });
+      innerPts.push({ x: cx + Math.cos(angle) * (baseR + flare * 0.78), y: cy + Math.sin(angle) * (baseR + flare * 0.78) });
+    }
+  }
+
+  ctx.save();
+  drawSmoothClosedCurve(outerPts);
+  ctx.fillStyle = 'rgba(7, 2, 14, 0.88)';
+  ctx.shadowBlur = 45;
+  ctx.shadowColor = CFG.glowColor;
+  ctx.fill();
+
+  ctx.lineWidth = minDim * 0.024;
+  ctx.strokeStyle = CFG.glowColor;
+  ctx.shadowBlur = 38;
+  ctx.shadowColor = CFG.primaryColor;
+  ctx.stroke();
+
+  ctx.lineWidth = minDim * 0.010;
+  ctx.strokeStyle = '#fdf4ff';
+  ctx.shadowBlur = 14;
+  ctx.shadowColor = CFG.primaryColor;
+  ctx.stroke();
+
+  drawSmoothClosedCurve(innerPts);
+  ctx.lineWidth = minDim * 0.0045;
+  ctx.strokeStyle = 'rgba(233, 213, 255, 0.72)';
+  ctx.shadowBlur = 12;
+  ctx.shadowColor = CFG.glowColor;
   ctx.stroke();
   ctx.restore();
 
-  // 6. Track Title at bottom
+  drawCenterLogo(baseR * 0.94);
+}
+
+function drawNeonRing(bars, bass) {
+  const baseR = minDim * (0.21 + bass * 0.03);
+  const maxBarLen = minDim * 0.22;
+  ctx.save();
+  ctx.translate(cx, cy);
+  ctx.shadowBlur = 24;
+  ctx.shadowColor = CFG.primaryColor;
+  for (let i = 0; i < bars.length; i++) {
+    const angle = (i / bars.length) * Math.PI * 2 - Math.PI / 2;
+    const barH = 12 + bars[i] * maxBarLen;
+    ctx.strokeStyle = i % 2 === 0 ? CFG.primaryColor : CFG.glowColor;
+    ctx.lineWidth = Math.max(6, minDim * 0.01);
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.moveTo(Math.cos(angle) * baseR, Math.sin(angle) * baseR);
+    ctx.lineTo(Math.cos(angle) * (baseR + barH), Math.sin(angle) * (baseR + barH));
+    ctx.stroke();
+  }
+  ctx.restore();
+  drawCenterLogo(baseR * 0.88);
+}
+
+function drawDualBars(bars, bass) {
+  const count = bars.length;
+  const barW = (W * 0.88) / count;
+  const startX = W * 0.06;
+  const midY = H * 0.76;
+  ctx.save();
+  ctx.shadowBlur = 18;
+  ctx.shadowColor = CFG.glowColor;
+  for (let i = 0; i < count; i++) {
+    const h = 8 + bars[i] * (H * 0.14);
+    ctx.fillStyle = i % 2 === 0 ? CFG.primaryColor : '#fdf4ff';
+    ctx.fillRect(startX + i * barW, midY - h, barW * 0.6, h * 2);
+  }
+  ctx.restore();
+  drawCenterLogo(minDim * (0.22 + bass * 0.03));
+}
+
+window.renderFrame = (bars, bass, t) => {
+  drawBackground(bass, t);
+  drawSparks(bass);
+
+  if (CFG.templateId === 'neon-ring') {
+    drawNeonRing(bars, bass);
+  } else if (CFG.templateId === 'dual-bars') {
+    drawDualBars(bars, bass);
+  } else {
+    drawPhonkWings(bars, bass, t);
+  }
+
   ctx.save();
   ctx.textAlign = 'center';
   ctx.shadowBlur = 18;
-  ctx.shadowColor = '#a855f7';
+  ctx.shadowColor = CFG.glowColor;
   ctx.fillStyle = '#fdf4ff';
   ctx.font = '800 ' + Math.round(minDim * 0.044) + 'px sans-serif';
   ctx.fillText(TRACK_TITLE.slice(0, 30).toUpperCase(), cx, H * 0.87);
 
   ctx.shadowBlur = 10;
-  ctx.fillStyle = '#c084fc';
+  ctx.fillStyle = CFG.primaryColor;
   ctx.font = '600 ' + Math.round(minDim * 0.025) + 'px sans-serif';
   ctx.fillText(CFG.channelName.toUpperCase(), cx, H * 0.91);
   ctx.restore();
@@ -502,7 +539,7 @@ async function renderVideo(audioPath, outputPath, cfg, trackTitle) {
   const duration = getAudioDuration(audioPath);
   const samples = decodePcmSamples(audioPath);
   const totalFrames = Math.ceil(duration * FPS);
-  console.log(`Rendering ${totalFrames} frames (${duration.toFixed(1)}s) at ${cfg.width}x${cfg.height}...`);
+  console.log(`Rendering ${totalFrames} frames (${duration.toFixed(1)}s) | Template: ${cfg.templateId} | ${cfg.width}x${cfg.height}`);
 
   const [bgDataUrl, logoDataUrl] = await Promise.all([
     fetchAsDataUrl(cfg.bgUrl),
@@ -603,14 +640,20 @@ async function main() {
     trackName = audioFile.name;
     const cleanTitle = path.parse(audioFile.name).name.replace(/[_-]+/g, ' ').trim();
     const ext = path.extname(audioFile.name) || '.mp3';
-    const localAudio = path.join(TMP_DIR, `input${ext}`);
+    const rawAudio = path.join(TMP_DIR, `raw${ext}`);
+    const boostedAudio = path.join(TMP_DIR, 'boosted.m4a');
     const localVideo = path.join(TMP_DIR, 'output.mp4');
 
     console.log(`Downloading from Drive: ${audioFile.name}`);
-    await downloadDriveFile(audioFile.id, localAudio);
+    await downloadDriveFile(audioFile.id, rawAudio);
 
-    const duration = await renderVideo(localAudio, localVideo, cfg, cleanTitle);
+    // Step 2: Auto Phonk Bass Boost
+    processAudio(rawAudio, boostedAudio, cfg);
 
+    // Step 3: Render Video with active template
+    const duration = await renderVideo(boostedAudio, localVideo, cfg, cleanTitle);
+
+    // Step 4: Upload to YouTube
     const isShort = cfg.aspectRatio === '9:16' && duration <= 60;
     const ytTitle = isShort ? `${cleanTitle} #Shorts` : cleanTitle;
     console.log(`Uploading to YouTube (${YOUTUBE_PRIVACY}): ${ytTitle}`);
@@ -637,6 +680,7 @@ async function main() {
     const youtubeUrl = `https://youtu.be/${videoId}`;
     console.log(`Uploaded successfully: ${youtubeUrl}`);
 
+    // Step 5: Move to Music-Done & log to Supabase
     await drive.files.update({
       fileId: audioFile.id,
       addParents: DRIVE_DONE_FOLDER_ID,
