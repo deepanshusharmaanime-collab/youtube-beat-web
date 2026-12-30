@@ -72,9 +72,11 @@ function normalizeConfig(raw = {}) {
     aspectRatio: isLandscape ? '16:9' : '9:16',
     width: isLandscape ? 1920 : 1080,
     height: isLandscape ? 1080 : 1920,
-    primaryColor: raw.primaryColor || raw.accentColor || raw.colors?.primary || '#c084fc',
-    secondaryColor: raw.secondaryColor || raw.colors?.secondary || '#7e22ce',
-    glowColor: raw.glowColor || raw.colors?.glow || raw.primaryColor || '#a855f7',
+    primaryColor: raw.primaryColor || raw.accentColor || raw.colors?.primary || '#6366f1',
+    secondaryColor: raw.secondaryColor || raw.colors?.secondary || '#991b1b',
+    glowColor: cv?.waveOuterGlowColor || raw.glowColor || raw.colors?.glow || raw.primaryColor || '#6366f1',
+    waveCoreColor: cv?.waveCoreColor || '#ffffff',
+    centerFlareColor: cv?.centerFlareColor || null,
     bgUrl: raw.backgroundUrl || raw.bgUrl || raw.backgroundImage || raw.assets?.background || '',
     logoUrl: raw.logoUrl || raw.centerLogoUrl || raw.logoImage || raw.assets?.logo || '',
     channelName: raw.channelName || raw.brandName || raw.subtitle || 'Nyxora Beats',
@@ -85,41 +87,113 @@ function normalizeConfig(raw = {}) {
       raw.youtubeDescription ||
       raw.description ||
       'Auto-rendered with AutoBeat Studio.\n#phonk #visualizer #music #bass',
-    bgTintColor: cv?.bgTintColor || raw.secondaryColor || '#6b21a8',
-    bgGrayscaleTint: isCustomViz ? cv.bgGrayscaleTint !== false : true,
+    bgTintColor: cv?.bgTintColor || raw.secondaryColor || '#b91c1c',
+    bgTintStyle: cv?.bgTintStyle || (cv?.bgGrayscaleTint === false ? 'color-grade' : 'color-grade'),
+    bgTintStrength: Number(cv?.bgTintStrength ?? 0.65),
     spectrumStyle,
     spectrumConfig: {
       mirrored: cv?.spectrumConfig?.mirrored !== false,
-      lineWidth: Number(cv?.spectrumConfig?.lineWidth ?? 12),
-      glowIntensity: Number(cv?.spectrumConfig?.glowIntensity ?? 35),
+      lineWidth: Number(cv?.spectrumConfig?.lineWidth ?? 14),
+      glowIntensity: Number(cv?.spectrumConfig?.glowIntensity ?? 42),
       barCount,
       hasInnerRing: cv?.spectrumConfig?.hasInnerRing !== false,
-      wingIntensity: Number(cv?.spectrumConfig?.wingIntensity ?? 1.0),
+      wingIntensity: Number(cv?.spectrumConfig?.wingIntensity ?? 1.1),
     },
     effects: {
-      bassShake: Number(cv?.effects?.bassShake ?? raw.bassShakeIntensity ?? raw.bassShake ?? 60),
+      bassShake: Number(cv?.effects?.bassShake ?? raw.bassShakeIntensity ?? raw.bassShake ?? 65),
       particleType: cv?.effects?.particleType || 'sparks',
-      particleDensity: Number(cv?.effects?.particleDensity ?? raw.particleDensity ?? 60),
-      showPlaystationOrbs: isCustomViz
-        ? Boolean(cv?.effects?.showPlaystationOrbs)
-        : spectrumStyle === 'phonk-wings',
+      particleDensity: Number(cv?.effects?.particleDensity ?? raw.particleDensity ?? 62),
+      showPlaystationOrbs: Boolean(cv?.effects?.showPlaystationOrbs),
     },
     overlays,
   };
 }
 
-async function fetchAsDataUrl(url) {
+async function fetchAsDataUrl(url, timeoutMs = 15000) {
   if (!url) return '';
   if (url.startsWith('data:')) return url;
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), timeoutMs);
   try {
-    const res = await fetch(url);
+    const res = await fetch(url, { signal: ctrl.signal });
     if (!res.ok) return '';
-    const type = res.headers.get('content-type') || 'image/png';
+    const type = res.headers.get('content-type') || 'image/jpeg';
+    if (!type.startsWith('image/')) return '';
     const buf = Buffer.from(await res.arrayBuffer());
+    if (buf.length < 2000) return '';
     return `data:${type};base64,${buf.toString('base64')}`;
   } catch {
     return '';
+  } finally {
+    clearTimeout(timer);
   }
+}
+
+function cleanSearchQuery(trackTitle) {
+  return trackTitle
+    .replace(/\b(slowed|reverb|super slowed|ultra slowed|sped up|bass boosted|official|audio|video|lyrics|phonk|brazilian funk|funk|remix|edit|hq|hd|4k|2024|2025|2026|1min|full)\b/gi, ' ')
+    .replace(/[\(\[\{].*?[\)\]\}]/g, ' ')
+    .replace(/[^a-zA-Z0-9\s]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim() || trackTitle;
+}
+
+async function fetchSongArtworkByName(trackTitle, fallbackBgUrl) {
+  const query = cleanSearchQuery(trackTitle);
+  console.log(`Searching cover artwork for song: "${query}" (raw: "${trackTitle}")...`);
+
+  // 1. iTunes Search API (official track artwork in 1200x1200 HD)
+  try {
+    const res = await fetch(
+      `https://itunes.apple.com/search?term=${encodeURIComponent(query)}&media=music&entity=song&limit=3`
+    );
+    if (res.ok) {
+      const json = await res.json();
+      const art = json?.results?.[0]?.artworkUrl100;
+      if (art) {
+        const hdUrl = art.replace(/100x100bb/i, '1200x1200bb');
+        const dataUrl = await fetchAsDataUrl(hdUrl);
+        if (dataUrl) {
+          console.log(`Found official iTunes artwork for "${query}"`);
+          return dataUrl;
+        }
+      }
+    }
+  } catch {}
+
+  // 2. Deezer Public Search API (official 1000x1000 cover)
+  try {
+    const res = await fetch(
+      `https://api.deezer.com/search?q=${encodeURIComponent(query)}&limit=3`
+    );
+    if (res.ok) {
+      const json = await res.json();
+      const cover = json?.data?.[0]?.album?.cover_xl || json?.data?.[0]?.album?.cover_big;
+      if (cover) {
+        const dataUrl = await fetchAsDataUrl(cover);
+        if (dataUrl) {
+          console.log(`Found official Deezer artwork for "${query}"`);
+          return dataUrl;
+        }
+      }
+    }
+  } catch {}
+
+  // 3. AI-Generated Dark Anime Phonk Artwork matching song name
+  try {
+    const aiPrompt = `epic dark anime phonk aesthetic wallpaper inspired by ${trackTitle}, intense glowing neon blue and purple aura flames, dramatic lighting, high contrast, 4k digital art, no text, no watermark`;
+    const aiUrl = `https://image.pollinations.ai/prompt/${encodeURIComponent(aiPrompt)}?width=1280&height=720&nologo=true&seed=${Date.now() % 9999}`;
+    console.log('No store cover found — generating AI Phonk artwork...');
+    const dataUrl = await fetchAsDataUrl(aiUrl, 30000);
+    if (dataUrl) {
+      console.log('AI artwork generated successfully!');
+      return dataUrl;
+    }
+  } catch {}
+
+  // 4. Final fallback to website background
+  console.log('Using fallback website background image.');
+  return await fetchAsDataUrl(fallbackBgUrl);
 }
 
 async function getNextAudioFile() {
@@ -249,46 +323,57 @@ function computeSpectrum(samples, offset, fftSize = 2048, numBars = 48, sensitiv
   return { bars, bass };
 }
 
-function buildHtml(cfg, trackTitle, bgDataUrl, logoDataUrl, overlayAssets) {
+function buildHtml(cfg, trackTitle, bgDataUrl, logoDataUrl, overlayAssets, renderW, renderH, isLongMode) {
   return `<!doctype html>
 <html>
 <head>
 <meta charset="utf-8" />
 <style>
   * { margin: 0; padding: 0; box-sizing: border-box; }
-  body { background: #090312; overflow: hidden; }
+  body { background: #05020a; overflow: hidden; }
   canvas { display: block; }
 </style>
 </head>
 <body>
-<canvas id="c" width="${cfg.width}" height="${cfg.height}"></canvas>
+<canvas id="c" width="${renderW}" height="${renderH}"></canvas>
 <script>
 const CFG = ${JSON.stringify(cfg)};
 const TRACK_TITLE = ${JSON.stringify(trackTitle)};
 const BG_SRC = ${JSON.stringify(bgDataUrl)};
 const LOGO_SRC = ${JSON.stringify(logoDataUrl)};
 const OVERLAY_ASSETS = ${JSON.stringify(overlayAssets)};
+const IS_LONG_MODE = ${JSON.stringify(isLongMode)};
 
 const canvas = document.getElementById('c');
 const ctx = canvas.getContext('2d');
-const W = CFG.width, H = CFG.height;
-const cx = W / 2, cy = H * 0.46;
+const W = ${renderW}, H = ${renderH};
+const cx = W / 2, cy = H * 0.48;
 const minDim = Math.min(W, H);
 
 let bgImg = null, logoImg = null;
 let loadedOverlays = [];
 
-const particleCount = CFG.effects.particleType === 'none'
+// Beat-drop state for Long Phonk Edit Mode (> 1 min)
+let bassAvg = 0.25;
+let dropFlash = 0;
+let zoomPunch = 0;
+let hueTarget = 0;
+let hueCurrent = 0;
+let dropCount = 0;
+
+const particleCount = IS_LONG_MODE
+  ? 65
+  : CFG.effects.particleType === 'none'
   ? 0
   : Math.max(0, Math.min(90, Math.round((CFG.effects.particleDensity / 100) * 75)));
 
 const particles = Array.from({ length: particleCount }, () => ({
   x: Math.random() * W,
   y: Math.random() * H,
-  len: 8 + Math.random() * 18,
-  r: 2 + Math.random() * 6,
-  vx: (Math.random() - 0.5) * 1.6,
-  vy: -1.0 - Math.random() * 2.6,
+  len: 10 + Math.random() * 22,
+  r: 2 + Math.random() * 5.5,
+  vx: (Math.random() - 0.5) * 2.2,
+  vy: -1.2 - Math.random() * 3.0,
   phase: Math.random() * Math.PI * 2,
   a: 0.35 + Math.random() * 0.65,
 }));
@@ -318,12 +403,150 @@ window.initAssets = async () => {
   bgImg = await loadImage(BG_SRC);
   logoImg = await loadImage(LOGO_SRC);
   loadedOverlays = [];
-  for (const ov of OVERLAY_ASSETS) {
-    const img = await loadImage(ov.dataUrl);
-    if (img) loadedOverlays.push({ ...ov, img });
+  if (!IS_LONG_MODE) {
+    for (const ov of OVERLAY_ASSETS) {
+      const img = await loadImage(ov.dataUrl);
+      if (img) loadedOverlays.push({ ...ov, img });
+    }
   }
 };
 
+// =========================================================
+// MODE 1: LONG PHONK EDIT (> 1 MIN) — NO CENTER LOGO/WINGS
+// Pure moving background: Zoom In/Out + Shake + Hue Flashes + Particles
+// =========================================================
+function renderLongEditFrame(bars, bass, t) {
+  const highEnergy = bars.slice(Math.floor(bars.length * 0.6)).reduce((a, b) => a + b, 0) / Math.max(1, bars.length * 0.4);
+  const bassJump = bass - bassAvg;
+  bassAvg = bassAvg * 0.88 + bass * 0.12;
+
+  // Detect hard beat hits / drops
+  if (bassJump > 0.11 && bass > 0.52) {
+    dropFlash = Math.min(1, dropFlash + 0.75 + bassJump);
+    zoomPunch = Math.min(0.24, zoomPunch + 0.12 + bassJump * 0.45);
+    dropCount++;
+    if (dropCount % 3 === 0) {
+      const shifts = [0, 55, 130, 235, 310];
+      hueTarget = shifts[(dropCount / 3) % shifts.length];
+    }
+  }
+
+  dropFlash *= 0.82;
+  zoomPunch *= 0.84;
+  hueCurrent += (hueTarget - hueCurrent) * 0.14;
+
+  // Clear canvas
+  ctx.fillStyle = '#030308';
+  ctx.fillRect(0, 0, W, H);
+
+  if (bgImg) {
+    // Smooth zoom-in / zoom-out breathing + hard bass zoom punch
+    const breatheZoom = 1.14 + Math.sin(t * 0.85) * 0.06;
+    const totalZoom = breatheZoom + bass * 0.09 + zoomPunch;
+    const baseCover = Math.max(W / bgImg.width, H / bgImg.height);
+    const scale = baseCover * totalZoom;
+    const dw = bgImg.width * scale;
+    const dh = bgImg.height * scale;
+
+    // Continuous smooth pan + bass camera shake + subtle tilt
+    const driftX = Math.sin(t * 0.65) * (W * 0.032);
+    const driftY = Math.cos(t * 0.50) * (H * 0.028);
+    const shakeX = Math.sin(t * 43) * (bass * 14 + dropFlash * 16);
+    const shakeY = Math.cos(t * 37) * (bass * 12 + dropFlash * 14);
+    const tilt = Math.sin(t * 0.75) * 0.026 + Math.sin(t * 28) * dropFlash * 0.022;
+
+    const brightness = 0.82 + bass * 0.25 + dropFlash * 0.55;
+    const contrast = 1.15 + bass * 0.25 + dropFlash * 0.35;
+    const saturate = 1.25 + bass * 0.45;
+
+    // Main moving background layer
+    ctx.save();
+    ctx.translate(W / 2 + driftX + shakeX, H / 2 + driftY + shakeY);
+    ctx.rotate(tilt);
+    ctx.filter = 'hue-rotate(' + Math.round(hueCurrent) + 'deg) contrast(' + contrast.toFixed(2) + ') brightness(' + brightness.toFixed(2) + ') saturate(' + saturate.toFixed(2) + ')';
+    ctx.drawImage(bgImg, -dw / 2, -dh / 2, dw, dh);
+    ctx.restore();
+
+    // Radial Zoom-Blur Echo & Chromatic Glow on Bass Hits (like Phonk AMV edits)
+    if (bass > 0.38 || dropFlash > 0.12) {
+      const echoAlpha = Math.min(0.42, (bass - 0.30) * 0.45 + dropFlash * 0.38);
+      ctx.save();
+      ctx.globalCompositeOperation = 'screen';
+      ctx.globalAlpha = echoAlpha;
+      ctx.translate(W / 2 + driftX - shakeX * 0.6, H / 2 + driftY - shakeY * 0.6);
+      ctx.rotate(tilt * 1.15);
+      ctx.scale(1.06 + dropFlash * 0.08, 1.06 + dropFlash * 0.08);
+      ctx.filter = 'hue-rotate(' + Math.round(hueCurrent + 28) + 'deg) saturate(1.7) brightness(1.25)';
+      ctx.drawImage(bgImg, -dw / 2, -dh / 2, dw, dh);
+      ctx.restore();
+    }
+  } else {
+    const grad = ctx.createRadialGradient(W / 2, H / 2, 40, W / 2, H / 2, W * 0.7);
+    grad.addColorStop(0, '#0ea5e9');
+    grad.addColorStop(0.5, '#1e1b4b');
+    grad.addColorStop(1, '#020205');
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, W, H);
+  }
+
+  // Deep cinematic edge vignette (pulses darker on soft parts, opens on drops)
+  const vig = ctx.createRadialGradient(W / 2, H / 2, minDim * (0.28 + bass * 0.1), W / 2, H / 2, W * 0.66);
+  vig.addColorStop(0, 'rgba(0, 0, 0, 0)');
+  vig.addColorStop(1, 'rgba(0, 0, 0, ' + (0.78 - dropFlash * 0.25).toFixed(2) + ')');
+  ctx.fillStyle = vig;
+  ctx.fillRect(0, 0, W, H);
+
+  // Moving glowing particles (accelerating & glowing with bass)
+  for (const p of particles) {
+    const speedBoost = 1 + bass * 4.5 + dropFlash * 5;
+    p.x += (p.vx + Math.sin(t * 1.8 + p.phase) * 0.7) * speedBoost;
+    p.y += p.vy * speedBoost;
+    if (p.y < -40) { p.y = H + 30; p.x = Math.random() * W; }
+    if (p.x < -40) p.x = W + 30;
+    if (p.x > W + 40) p.x = -30;
+
+    ctx.save();
+    ctx.globalCompositeOperation = 'screen';
+    ctx.globalAlpha = Math.min(1, p.a * (0.45 + bass * 0.65 + highEnergy * 0.35));
+    const pHue = Math.round((200 + hueCurrent) % 360);
+    const pColor = 'hsl(' + pHue + ', 95%, 78%)';
+    ctx.shadowBlur = 14 + bass * 14;
+    ctx.shadowColor = 'hsl(' + pHue + ', 100%, 60%)';
+
+    if (p.r > 4.2) {
+      // Glowing bokeh orb
+      ctx.fillStyle = pColor;
+      ctx.beginPath();
+      ctx.arc(p.x, p.y, p.r * (0.9 + bass * 0.55), 0, Math.PI * 2);
+      ctx.fill();
+    } else {
+      // Flying neon spark streak
+      ctx.strokeStyle = '#ffffff';
+      ctx.lineWidth = 2.4 + bass * 1.5;
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      ctx.moveTo(p.x, p.y);
+      ctx.lineTo(p.x - p.vx * 2.5, p.y + p.len * (0.7 + bass * 0.7));
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+
+  // Beat-drop flash burst
+  if (dropFlash > 0.08) {
+    ctx.save();
+    ctx.globalCompositeOperation = 'screen';
+    ctx.fillStyle = 'rgba(255, 255, 255, ' + (dropFlash * 0.28).toFixed(3) + ')';
+    ctx.fillRect(0, 0, W, H);
+    ctx.restore();
+  }
+
+  return canvas.toDataURL('image/jpeg', 0.88).slice(23);
+}
+
+// =========================================================
+// MODE 2: SHORTS / CLONED .VIZ TEMPLATE (<= 1 MIN)
+// =========================================================
 function drawOrb(x, y, r, shape, glowAlpha) {
   ctx.save();
   ctx.translate(x, y);
@@ -349,7 +572,6 @@ function drawOrb(x, y, r, shape, glowAlpha) {
   ctx.lineCap = 'round';
   ctx.lineJoin = 'round';
   const s = r * 0.48;
-
   ctx.beginPath();
   if (shape === 'triangle') {
     ctx.moveTo(-s, -s * 0.65); ctx.lineTo(s, -s * 0.65); ctx.lineTo(0, s * 0.95); ctx.closePath();
@@ -381,35 +603,37 @@ function drawSmoothClosedCurve(points) {
   ctx.closePath();
 }
 
-function drawBackground(bass, t) {
+function drawShortsBackground(bass, t) {
   ctx.fillStyle = '#090312';
   ctx.fillRect(0, 0, W, H);
   const shakeAmt = Math.max(0, Math.min(100, CFG.effects.bassShake)) / 60;
 
   if (bgImg) {
-    const scale = Math.max(W / bgImg.width, H / bgImg.height) * (1.04 + bass * 0.07 * shakeAmt);
+    const scale = Math.max(W / bgImg.width, H / bgImg.height) * (1.05 + bass * 0.07 * shakeAmt);
     const dw = bgImg.width * scale;
     const dh = bgImg.height * scale;
     const shakeX = Math.sin(t * 32) * bass * 10 * shakeAmt;
     const shakeY = Math.cos(t * 27) * bass * 10 * shakeAmt;
 
     ctx.save();
-    if (CFG.bgGrayscaleTint) {
-      ctx.filter = 'grayscale(100%) contrast(1.15) brightness(0.62)';
+    if (CFG.bgTintStyle === 'grayscale-tint') {
+      ctx.filter = 'grayscale(100%) contrast(1.18) brightness(0.65)';
     } else {
-      ctx.filter = 'contrast(1.08) brightness(0.75)';
+      ctx.filter = 'contrast(1.18) saturate(1.15) brightness(0.74)';
     }
     ctx.drawImage(bgImg, (W - dw) / 2 + shakeX, (H - dh) / 2 + shakeY, dw, dh);
     ctx.restore();
 
-    if (CFG.bgGrayscaleTint) {
+    const strength = Math.max(0, Math.min(1, CFG.bgTintStrength ?? 0.65));
+    if (CFG.bgTintStyle !== 'none' && strength > 0.02) {
       ctx.save();
       ctx.globalCompositeOperation = 'multiply';
+      ctx.globalAlpha = strength;
       ctx.fillStyle = CFG.bgTintColor || CFG.secondaryColor;
       ctx.fillRect(0, 0, W, H);
       ctx.globalCompositeOperation = 'screen';
-      ctx.globalAlpha = 0.24;
-      ctx.fillStyle = CFG.glowColor;
+      ctx.globalAlpha = strength * 0.30;
+      ctx.fillStyle = CFG.bgTintColor || CFG.glowColor;
       ctx.fillRect(0, 0, W, H);
       ctx.restore();
     }
@@ -424,7 +648,7 @@ function drawBackground(bass, t) {
 
   const vig = ctx.createRadialGradient(cx, cy, minDim * 0.2, cx, cy, Math.max(W, H) * 0.72);
   vig.addColorStop(0, 'rgba(12, 4, 24, 0.08)');
-  vig.addColorStop(1, 'rgba(5, 2, 12, 0.84)');
+  vig.addColorStop(1, 'rgba(5, 2, 12, 0.82)');
   ctx.fillStyle = vig;
   ctx.fillRect(0, 0, W, H);
 }
@@ -433,52 +657,40 @@ function drawOverlays(bass, layerGroup) {
   for (const ov of loadedOverlays) {
     const isForeground = ov.role === 'ring_glow' || ov.role === 'frame';
     if ((layerGroup === 'fg' && !isForeground) || (layerGroup === 'bg' && isForeground)) continue;
-
     const pulse = ov.beatReactive ? 1 + bass * 0.12 : 1;
     const baseSize = (ov.role === 'frame' || ov.role === 'texture' ? Math.max(W, H) : minDim * 0.65) * ov.scale * pulse;
     const ratio = ov.img.width / Math.max(1, ov.img.height);
     const dw = ratio >= 1 ? baseSize : baseSize * ratio;
     const dh = ratio >= 1 ? baseSize / ratio : baseSize;
-    const ox = ov.x * W;
-    const oy = ov.y * H;
-
     ctx.save();
     ctx.globalAlpha = Math.max(0, Math.min(1, ov.opacity));
     ctx.globalCompositeOperation = ov.blendMode || 'screen';
-    ctx.drawImage(ov.img, ox - dw / 2, oy - dh / 2, dw, dh);
+    ctx.drawImage(ov.img, ov.x * W - dw / 2, ov.y * H - dh / 2, dw, dh);
     ctx.restore();
   }
 }
 
-function drawParticles(bass, t) {
+function drawShortsParticles(bass, t) {
   const type = CFG.effects.particleType;
   if (type === 'none') return;
-
   for (const p of particles) {
     p.x += p.vx * (1 + bass * 4) + (type === 'embers' ? Math.sin(t * 3 + p.phase) * 1.2 : 0);
     p.y += p.vy * (1 + bass * 5);
     if (p.y < -30) { p.y = H + 20; p.x = Math.random() * W; }
     if (p.x < -30) p.x = W + 20;
     if (p.x > W + 30) p.x = -20;
-
     ctx.save();
     ctx.globalAlpha = p.a * (0.45 + bass * 0.55);
     ctx.shadowBlur = type === 'orbs' ? 22 : 14;
     ctx.shadowColor = CFG.glowColor;
-
-    if (type === 'orbs') {
-      ctx.fillStyle = CFG.primaryColor;
+    if (type === 'orbs' || type === 'embers') {
+      ctx.fillStyle = type === 'orbs' ? CFG.primaryColor : '#fdf4ff';
       ctx.beginPath();
-      ctx.arc(p.x, p.y, p.r * (1.2 + bass * 0.6), 0, Math.PI * 2);
-      ctx.fill();
-    } else if (type === 'embers') {
-      ctx.fillStyle = '#fdf4ff';
-      ctx.beginPath();
-      ctx.arc(p.x, p.y, p.r * 0.75, 0, Math.PI * 2);
+      ctx.arc(p.x, p.y, p.r * (1.0 + bass * 0.5), 0, Math.PI * 2);
       ctx.fill();
     } else {
-      ctx.strokeStyle = '#f5d0fe';
-      ctx.lineWidth = 3.5;
+      ctx.strokeStyle = '#ffffff';
+      ctx.lineWidth = 3.2;
       ctx.lineCap = 'round';
       ctx.beginPath();
       ctx.moveTo(p.x, p.y);
@@ -489,20 +701,7 @@ function drawParticles(bass, t) {
   }
 }
 
-function drawPlaystationOrbs(bars, bass, t) {
-  if (!CFG.effects.showPlaystationOrbs) return;
-  for (let i = 0; i < orbs.length; i++) {
-    const o = orbs[i];
-    const barVal = bars[(i * 4) % bars.length];
-    const floatY = Math.sin(t * 2.4 + o.phase) * (minDim * 0.012);
-    const ox = cx + o.dx * minDim;
-    const oy = cy + o.dy * minDim + floatY;
-    const r = minDim * o.size * (0.92 + bass * 0.22 + barVal * 0.14);
-    drawOrb(ox, oy, r, o.shape, o.bright * (0.78 + bass * 0.22));
-  }
-}
-
-function drawCenterLogo(logoR) {
+function drawCenterLogo(logoR, bass) {
   ctx.save();
   ctx.beginPath();
   ctx.arc(cx, cy, logoR, 0, Math.PI * 2);
@@ -526,22 +725,39 @@ function drawCenterLogo(logoR) {
     ctx.fillText(CFG.channelName.slice(0, 10).toUpperCase(), cx, cy);
   }
 
+  // Optional warm light flare on center rim
+  if (CFG.centerFlareColor) {
+    ctx.save();
+    ctx.globalCompositeOperation = 'screen';
+    const fx = cx + logoR * 0.45;
+    const fy = cy + logoR * 0.42;
+    const flare = ctx.createRadialGradient(fx, fy, 4, fx, fy, logoR * (0.95 + bass * 0.25));
+    flare.addColorStop(0, CFG.centerFlareColor);
+    flare.addColorStop(1, 'rgba(0,0,0,0)');
+    ctx.fillStyle = flare;
+    ctx.globalAlpha = 0.72;
+    ctx.beginPath();
+    ctx.arc(fx, fy, logoR * 1.2, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+  }
+
   ctx.beginPath();
   ctx.arc(cx, cy, logoR, 0, Math.PI * 2);
   ctx.lineWidth = 5;
-  ctx.strokeStyle = '#e9d5ff';
-  ctx.shadowBlur = 20;
-  ctx.shadowColor = CFG.glowColor;
+  ctx.strokeStyle = CFG.centerFlareColor || '#e9d5ff';
+  ctx.shadowBlur = 22;
+  ctx.shadowColor = CFG.centerFlareColor || CFG.glowColor;
   ctx.stroke();
   ctx.restore();
 }
 
 function drawPhonkWings(bars, bass) {
   const sc = CFG.spectrumConfig;
-  const wingMult = Math.max(0.4, Math.min(1.8, sc.wingIntensity || 1.0));
-  const glow = Math.max(10, Math.min(60, sc.glowIntensity || 35));
-  const baseR = minDim * (0.245 + bass * 0.025);
-  const halfPts = 36;
+  const wingMult = Math.max(0.5, Math.min(1.8, sc.wingIntensity || 1.1));
+  const glow = Math.max(18, Math.min(60, sc.glowIntensity || 42));
+  const baseR = minDim * (0.22 + bass * 0.028);
+  const halfPts = 40;
   const outerPts = [], innerPts = [];
 
   for (let side = 0; side < 2; side++) {
@@ -549,46 +765,58 @@ function drawPhonkWings(bars, bass) {
       const idx = side === 0 ? i : halfPts - 1 - i;
       const u = idx / (halfPts - 1);
       const angle = side === 0 ? -Math.PI / 2 + u * Math.PI : Math.PI / 2 + (1 - u) * Math.PI;
-      const wingEnv = Math.pow(Math.sin(Math.pow(u, 0.72) * Math.PI), 1.45);
-      const earBoost = Math.exp(-Math.pow((u - 0.28) / 0.18, 2)) * 1.15;
+      // Chunky multi-lobe silhouette: big rounded upper lobes + smooth side swells + lower corner lobes
+      const upperLobe = Math.exp(-Math.pow((u - 0.27) / 0.17, 2)) * 1.25;
+      const lowerLobe = Math.exp(-Math.pow((u - 0.78) / 0.14, 2)) * 0.65;
+      const baseEnv = 0.30 + upperLobe + lowerLobe;
       const barIndex = Math.min(bars.length - 1, Math.floor(u * (bars.length * 0.85)));
       const audioVal = bars[barIndex];
-      const flare = minDim * (0.015 + (wingEnv * 0.21 + earBoost * 0.17) * wingMult * (0.42 + audioVal * 0.78 + bass * 0.35));
+      const flare = minDim * (0.045 + baseEnv * 0.13 * wingMult * (0.52 + audioVal * 0.75 + bass * 0.42));
       outerPts.push({ x: cx + Math.cos(angle) * (baseR + flare), y: cy + Math.sin(angle) * (baseR + flare) });
-      innerPts.push({ x: cx + Math.cos(angle) * (baseR + flare * 0.78), y: cy + Math.sin(angle) * (baseR + flare * 0.78) });
+      innerPts.push({ x: cx + Math.cos(angle) * (baseR + flare * 0.62), y: cy + Math.sin(angle) * (baseR + flare * 0.62) });
     }
   }
 
   ctx.save();
   drawSmoothClosedCurve(outerPts);
-  ctx.fillStyle = 'rgba(7, 2, 14, 0.88)';
-  ctx.shadowBlur = glow + 10;
+  ctx.fillStyle = 'rgba(7, 2, 14, 0.86)';
+  ctx.shadowBlur = glow + 14;
   ctx.shadowColor = CFG.glowColor;
   ctx.fill();
 
-  ctx.lineWidth = minDim * 0.024;
+  // Wide outer neon bloom
+  ctx.lineWidth = minDim * 0.036;
   ctx.strokeStyle = CFG.glowColor;
-  ctx.shadowBlur = glow;
-  ctx.shadowColor = CFG.primaryColor;
+  ctx.shadowBlur = glow + 12;
+  ctx.shadowColor = CFG.glowColor;
   ctx.stroke();
 
-  ctx.lineWidth = minDim * 0.010;
-  ctx.strokeStyle = '#fdf4ff';
-  ctx.shadowBlur = 14;
-  ctx.shadowColor = CFG.primaryColor;
+  // Mid neon pass
+  ctx.lineWidth = minDim * 0.020;
+  ctx.strokeStyle = CFG.primaryColor;
+  ctx.shadowBlur = glow * 0.65;
+  ctx.shadowColor = CFG.glowColor;
   ctx.stroke();
 
+  // Thick pure white-hot core
+  ctx.lineWidth = minDim * 0.012;
+  ctx.strokeStyle = CFG.waveCoreColor || '#ffffff';
+  ctx.shadowBlur = 12;
+  ctx.shadowColor = CFG.glowColor;
+  ctx.stroke();
+
+  // Parallel inner glowing contour
   if (sc.hasInnerRing) {
     drawSmoothClosedCurve(innerPts);
-    ctx.lineWidth = minDim * 0.0045;
-    ctx.strokeStyle = 'rgba(233, 213, 255, 0.72)';
-    ctx.shadowBlur = 12;
+    ctx.lineWidth = minDim * 0.008;
+    ctx.strokeStyle = CFG.waveCoreColor || '#ffffff';
+    ctx.shadowBlur = 18;
     ctx.shadowColor = CFG.glowColor;
     ctx.stroke();
   }
   ctx.restore();
 
-  drawCenterLogo(baseR * 0.94);
+  drawCenterLogo(baseR * 0.92, bass);
 }
 
 function drawNeonRing(bars, bass) {
@@ -612,7 +840,7 @@ function drawNeonRing(bars, bass) {
     ctx.stroke();
   }
   ctx.restore();
-  drawCenterLogo(baseR * 0.88);
+  drawCenterLogo(baseR * 0.88, bass);
 }
 
 function drawDualBars(bars, bass) {
@@ -625,20 +853,18 @@ function drawDualBars(bars, bass) {
   ctx.shadowColor = CFG.glowColor;
   for (let i = 0; i < count; i++) {
     const h = 8 + bars[i] * (H * 0.14);
-    ctx.fillStyle = i % 2 === 0 ? CFG.primaryColor : '#fdf4ff';
+    ctx.fillStyle = i % 2 === 0 ? CFG.primaryColor : '#ffffff';
     ctx.fillRect(startX + i * barW, midY - h, barW * 0.62, h * 2);
   }
   ctx.restore();
-  drawCenterLogo(minDim * (0.22 + bass * 0.03));
+  drawCenterLogo(minDim * (0.22 + bass * 0.03), bass);
 }
 
 function drawMirrorWave(bars, bass) {
   const sc = CFG.spectrumConfig;
-  const glow = Math.max(12, Math.min(55, sc.glowIntensity || 30));
   const midY = H * 0.73;
   const count = bars.length;
   const stepX = W / (count - 1);
-
   ctx.save();
   for (const dir of [-1, 1]) {
     ctx.beginPath();
@@ -646,36 +872,38 @@ function drawMirrorWave(bars, bass) {
     for (let i = 0; i < count; i++) {
       const mirrorIdx = i < count / 2 ? i * 2 : (count - 1 - i) * 2;
       const val = bars[Math.min(count - 1, Math.max(0, mirrorIdx))];
-      const x = i * stepX;
-      const y = midY + dir * (10 + val * (H * 0.13) * (0.8 + bass * 0.5));
-      ctx.lineTo(x, y);
+      ctx.lineTo(i * stepX, midY + dir * (10 + val * (H * 0.13) * (0.8 + bass * 0.5)));
     }
     ctx.lineTo(W, midY);
     ctx.closePath();
-    ctx.fillStyle = 'rgba(168, 85, 247, 0.22)';
+    ctx.fillStyle = 'rgba(99, 102, 241, 0.22)';
     ctx.fill();
-
     ctx.lineWidth = Math.max(4, Math.min(16, sc.lineWidth || 8));
     ctx.strokeStyle = CFG.glowColor;
-    ctx.shadowBlur = glow;
+    ctx.shadowBlur = sc.glowIntensity || 30;
     ctx.shadowColor = CFG.primaryColor;
     ctx.stroke();
-
     ctx.lineWidth = 3;
-    ctx.strokeStyle = '#fdf4ff';
-    ctx.shadowBlur = 10;
+    ctx.strokeStyle = '#ffffff';
     ctx.stroke();
   }
   ctx.restore();
-
-  drawCenterLogo(minDim * (0.23 + bass * 0.03));
+  drawCenterLogo(minDim * (0.23 + bass * 0.03), bass);
 }
 
-window.renderFrame = (bars, bass, t) => {
-  drawBackground(bass, t);
+function renderShortsFrame(bars, bass, t) {
+  drawShortsBackground(bass, t);
   drawOverlays(bass, 'bg');
-  drawParticles(bass, t);
-  drawPlaystationOrbs(bars, bass, t);
+  drawShortsParticles(bass, t);
+
+  if (CFG.effects.showPlaystationOrbs) {
+    for (let i = 0; i < orbs.length; i++) {
+      const o = orbs[i];
+      const barVal = bars[(i * 4) % bars.length];
+      const floatY = Math.sin(t * 2.4 + o.phase) * (minDim * 0.012);
+      drawOrb(cx + o.dx * minDim, cy + o.dy * minDim + floatY, minDim * o.size * (0.92 + bass * 0.22 + barVal * 0.14), o.shape, o.bright * (0.78 + bass * 0.22));
+    }
+  }
 
   if (CFG.spectrumStyle === 'neon-ring') {
     drawNeonRing(bars, bass);
@@ -693,7 +921,7 @@ window.renderFrame = (bars, bass, t) => {
   ctx.textAlign = 'center';
   ctx.shadowBlur = 18;
   ctx.shadowColor = CFG.glowColor;
-  ctx.fillStyle = '#fdf4ff';
+  ctx.fillStyle = '#ffffff';
   ctx.font = '800 ' + Math.round(minDim * 0.044) + 'px sans-serif';
   ctx.fillText(TRACK_TITLE.slice(0, 30).toUpperCase(), cx, H * 0.87);
 
@@ -704,6 +932,10 @@ window.renderFrame = (bars, bass, t) => {
   ctx.restore();
 
   return canvas.toDataURL('image/jpeg', 0.90).slice(23);
+}
+
+window.renderFrame = (bars, bass, t) => {
+  return IS_LONG_MODE ? renderLongEditFrame(bars, bass, t) : renderShortsFrame(bars, bass, t);
 };
 </script>
 </body>
@@ -712,35 +944,57 @@ window.renderFrame = (bars, bass, t) => {
 
 async function renderVideo(audioPath, outputPath, cfg, trackTitle) {
   const duration = getAudioDuration(audioPath);
+  const isLongMode = duration > 60;
   const samples = decodePcmSamples(audioPath);
   const totalFrames = Math.ceil(duration * FPS);
   const barCount = cfg.spectrumConfig.barCount;
+
+  // Long mode (>1 min): render canvas at fast 1280x720 & upscale cleanly to 1920x1080 Full HD in FFmpeg
+  const renderW = isLongMode ? 1280 : cfg.width;
+  const renderH = isLongMode ? 720 : cfg.height;
+
   console.log(
-    `Rendering ${totalFrames} frames (${duration.toFixed(1)}s) | Template: ${cfg.templateName} (${cfg.spectrumStyle}) | Overlays: ${cfg.overlays.length} | ${cfg.width}x${cfg.height}`
+    isLongMode
+      ? `LONG VIDEO MODE (>60s: ${duration.toFixed(1)}s) | Auto Song Artwork + Full-Screen Motion Edit | 1920x1080`
+      : `SHORTS/TEMPLATE MODE (${duration.toFixed(1)}s) | Template: ${cfg.templateName} (${cfg.spectrumStyle}) | ${renderW}x${renderH}`
   );
 
-  const [bgDataUrl, logoDataUrl, ...overlayDataUrls] = await Promise.all([
-    fetchAsDataUrl(cfg.bgUrl),
-    fetchAsDataUrl(cfg.logoUrl),
-    ...cfg.overlays.map((o) => fetchAsDataUrl(o.url)),
-  ]);
+  let bgDataUrl = '';
+  let logoDataUrl = '';
+  let overlayAssets = [];
 
-  const overlayAssets = cfg.overlays
-    .map((o, idx) => ({ ...o, dataUrl: overlayDataUrls[idx] }))
-    .filter((o) => Boolean(o.dataUrl));
+  if (isLongMode) {
+    bgDataUrl = await fetchSongArtworkByName(trackTitle, cfg.bgUrl);
+  } else {
+    const [bg, logo, ...overlayDataUrls] = await Promise.all([
+      fetchAsDataUrl(cfg.bgUrl),
+      fetchAsDataUrl(cfg.logoUrl),
+      ...cfg.overlays.map((o) => fetchAsDataUrl(o.url)),
+    ]);
+    bgDataUrl = bg;
+    logoDataUrl = logo;
+    overlayAssets = cfg.overlays
+      .map((o, idx) => ({ ...o, dataUrl: overlayDataUrls[idx] }))
+      .filter((o) => Boolean(o.dataUrl));
+  }
 
   const browser = await puppeteer.launch({
     headless: true,
     args: ['--no-sandbox', '--disable-setuid-sandbox', '--disable-dev-shm-usage'],
   });
 
-  const ffmpeg = spawn('ffmpeg', [
+  const ffmpegArgs = [
     '-y',
     '-f', 'image2pipe',
     '-vcodec', 'mjpeg',
     '-framerate', String(FPS),
     '-i', 'pipe:0',
     '-i', audioPath,
+  ];
+  if (isLongMode) {
+    ffmpegArgs.push('-vf', 'scale=1920:1080:flags=lanczos');
+  }
+  ffmpegArgs.push(
     '-c:v', 'libx264',
     '-pix_fmt', 'yuv420p',
     '-preset', 'fast',
@@ -748,8 +1002,10 @@ async function renderVideo(audioPath, outputPath, cfg, trackTitle) {
     '-c:a', 'aac',
     '-b:a', '192k',
     '-shortest',
-    outputPath,
-  ]);
+    outputPath
+  );
+
+  const ffmpeg = spawn('ffmpeg', ffmpegArgs);
 
   let ffmpegErr = '';
   ffmpeg.stderr.on('data', (d) => { ffmpegErr += d.toString().slice(-1500); });
@@ -761,8 +1017,10 @@ async function renderVideo(audioPath, outputPath, cfg, trackTitle) {
 
   try {
     const page = await browser.newPage();
-    await page.setViewport({ width: cfg.width, height: cfg.height, deviceScaleFactor: 1 });
-    await page.setContent(buildHtml(cfg, trackTitle, bgDataUrl, logoDataUrl, overlayAssets));
+    await page.setViewport({ width: renderW, height: renderH, deviceScaleFactor: 1 });
+    await page.setContent(
+      buildHtml(cfg, trackTitle, bgDataUrl, logoDataUrl, overlayAssets, renderW, renderH, isLongMode)
+    );
     await page.evaluate(() => window.initAssets());
 
     let prevBars = new Array(barCount).fill(0);
@@ -773,9 +1031,9 @@ async function renderVideo(audioPath, outputPath, cfg, trackTitle) {
       const { bars, bass } = computeSpectrum(samples, sampleOffset, 2048, barCount, cfg.sensitivity);
 
       const smoothBars = bars.map((v, idx) =>
-        v > prevBars[idx] ? prevBars[idx] * 0.30 + v * 0.70 : prevBars[idx] * 0.76 + v * 0.24
+        v > prevBars[idx] ? prevBars[idx] * 0.25 + v * 0.75 : prevBars[idx] * 0.74 + v * 0.26
       );
-      const smoothBass = bass > prevBass ? prevBass * 0.28 + bass * 0.72 : prevBass * 0.74 + bass * 0.26;
+      const smoothBass = bass > prevBass ? prevBass * 0.22 + bass * 0.78 : prevBass * 0.72 + bass * 0.28;
       prevBars = smoothBars;
       prevBass = smoothBass;
 
@@ -797,7 +1055,7 @@ async function renderVideo(audioPath, outputPath, cfg, trackTitle) {
   } finally {
     await browser.close();
   }
-  return duration;
+  return { duration, isLongMode };
 }
 
 async function main() {
@@ -832,10 +1090,11 @@ async function main() {
 
     processAudio(rawAudio, boostedAudio, cfg);
 
-    const duration = await renderVideo(boostedAudio, localVideo, cfg, cleanTitle);
+    const { duration, isLongMode } = await renderVideo(boostedAudio, localVideo, cfg, cleanTitle);
+    if (isLongMode) templateId = 'auto-long-phonk-edit';
 
-    const isShort = cfg.aspectRatio === '9:16' && duration <= 60;
-    const ytTitle = isShort ? `${cleanTitle} #Shorts` : cleanTitle;
+    const isShort = !isLongMode && cfg.aspectRatio === '9:16' && duration <= 60;
+    const ytTitle = isShort ? `${cleanTitle} #Shorts` : `${cleanTitle} (Phonk Bass Boosted)`;
     console.log(`Uploading to YouTube (${YOUTUBE_PRIVACY}): ${ytTitle}`);
 
     const uploadRes = await youtube.videos.insert({
