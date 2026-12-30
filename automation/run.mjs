@@ -36,17 +36,17 @@ function normalizeConfig(raw = {}) {
   const aspect = String(raw.aspectRatio || raw.format || raw.ratio || '9:16');
   const isLandscape = aspect.includes('16:9');
   return {
-    templateId: raw.templateId || raw.template || raw.activeTemplate || 'neon-ring',
+    templateId: raw.templateId || raw.template || raw.activeTemplate || 'phonk-wings',
     aspectRatio: isLandscape ? '16:9' : '9:16',
     width: isLandscape ? 1920 : 1080,
     height: isLandscape ? 1080 : 1920,
-    primaryColor: raw.primaryColor || raw.accentColor || raw.colors?.primary || '#00f0ff',
-    secondaryColor: raw.secondaryColor || raw.colors?.secondary || '#8b5cf6',
-    glowColor: raw.glowColor || raw.colors?.glow || '#ff4d00',
+    primaryColor: raw.primaryColor || raw.accentColor || raw.colors?.primary || '#c084fc',
+    secondaryColor: raw.secondaryColor || raw.colors?.secondary || '#7e22ce',
+    glowColor: raw.glowColor || raw.colors?.glow || '#a855f7',
     bgUrl: raw.backgroundUrl || raw.bgUrl || raw.backgroundImage || raw.assets?.background || '',
     logoUrl: raw.logoUrl || raw.centerLogoUrl || raw.logoImage || raw.assets?.logo || '',
-    channelName: raw.channelName || raw.brandName || raw.subtitle || 'CutX Satyam',
-    sensitivity: Number(raw.sensitivity ?? raw.bassSensitivity ?? 1.25),
+    channelName: raw.channelName || raw.brandName || raw.subtitle || 'Nyxora Beats',
+    sensitivity: Number(raw.sensitivity ?? raw.bassSensitivity ?? 1.35),
     descriptionFooter:
       raw.youtubeDescription ||
       raw.description ||
@@ -113,7 +113,7 @@ function decodePcmSamples(audioPath) {
   return new Float32Array(ab);
 }
 
-function computeSpectrum(samples, offset, fftSize = 2048, numBars = 64, sensitivity = 1.25) {
+function computeSpectrum(samples, offset, fftSize = 2048, numBars = 48, sensitivity = 1.35) {
   const re = new Float32Array(fftSize);
   const im = new Float32Array(fftSize);
   for (let i = 0; i < fftSize; i++) {
@@ -154,7 +154,7 @@ function computeSpectrum(samples, offset, fftSize = 2048, numBars = 64, sensitiv
   const half = fftSize / 2;
   const bars = new Array(numBars).fill(0);
   const minBin = 2;
-  const maxBin = Math.floor((14000 / 44100) * fftSize);
+  const maxBin = Math.floor((12000 / 44100) * fftSize);
   for (let b = 0; b < numBars; b++) {
     const start = Math.floor(minBin * Math.pow(maxBin / minBin, b / numBars));
     const end = Math.max(start + 1, Math.floor(minBin * Math.pow(maxBin / minBin, (b + 1) / numBars)));
@@ -163,7 +163,7 @@ function computeSpectrum(samples, offset, fftSize = 2048, numBars = 64, sensitiv
       sum += Math.hypot(re[k], im[k]) / (fftSize * 0.25);
     }
     const avg = sum / Math.max(1, end - start);
-    bars[b] = Math.min(1, Math.pow(avg * 2.2 * sensitivity, 0.72));
+    bars[b] = Math.min(1, Math.pow(avg * 2.4 * sensitivity, 0.72));
   }
   let bass = 0;
   for (let b = 0; b < 6; b++) bass += bars[b];
@@ -178,7 +178,7 @@ function buildHtml(cfg, trackTitle, bgDataUrl, logoDataUrl) {
 <meta charset="utf-8" />
 <style>
   * { margin: 0; padding: 0; box-sizing: border-box; }
-  body { background: #070912; overflow: hidden; }
+  body { background: #090312; overflow: hidden; }
   canvas { display: block; }
 </style>
 </head>
@@ -193,18 +193,32 @@ const LOGO_SRC = ${JSON.stringify(logoDataUrl)};
 const canvas = document.getElementById('c');
 const ctx = canvas.getContext('2d');
 const W = CFG.width, H = CFG.height;
-const cx = W / 2, cy = H * 0.48;
+const cx = W / 2, cy = H * 0.46;
 const minDim = Math.min(W, H);
 
 let bgImg = null, logoImg = null;
-const particles = Array.from({ length: 70 }, () => ({
+
+// Floating neon sparks
+const sparks = Array.from({ length: 42 }, () => ({
   x: Math.random() * W,
   y: Math.random() * H,
-  r: 1.5 + Math.random() * 3.5,
-  vx: (Math.random() - 0.5) * 1.4,
-  vy: -0.6 - Math.random() * 1.8,
-  a: 0.25 + Math.random() * 0.65,
+  len: 8 + Math.random() * 18,
+  vx: (Math.random() - 0.5) * 1.6,
+  vy: -1.2 - Math.random() * 2.6,
+  a: 0.35 + Math.random() * 0.65,
 }));
+
+// PlayStation-style glowing orbs below the center circle
+const orbs = [
+  { dx: -0.28, dy: 0.21, shape: 'triangle', phase: 0.0, size: 0.044, bright: 1.0 },
+  { dx: -0.11, dy: 0.17, shape: 'circle',   phase: 1.1, size: 0.042, bright: 0.65 },
+  { dx:  0.11, dy: 0.17, shape: 'plus',     phase: 2.2, size: 0.043, bright: 1.0 },
+  { dx:  0.29, dy: 0.20, shape: 'diamond',  phase: 3.1, size: 0.042, bright: 0.60 },
+  { dx: -0.24, dy: 0.31, shape: 'diamond',  phase: 1.7, size: 0.040, bright: 0.65 },
+  { dx: -0.09, dy: 0.29, shape: 'plus',     phase: 0.6, size: 0.045, bright: 1.0 },
+  { dx:  0.13, dy: 0.29, shape: 'circle',   phase: 2.8, size: 0.042, bright: 0.70 },
+  { dx:  0.29, dy: 0.29, shape: 'triangle', phase: 4.0, size: 0.043, bright: 0.95 },
+];
 
 function loadImage(src) {
   return new Promise((resolve) => {
@@ -221,139 +235,260 @@ window.initAssets = async () => {
   logoImg = await loadImage(LOGO_SRC);
 };
 
+function drawOrb(x, y, r, shape, glowAlpha) {
+  ctx.save();
+  ctx.translate(x, y);
+
+  // Outer purple halo
+  const halo = ctx.createRadialGradient(0, 0, r * 0.2, 0, 0, r * 1.9);
+  halo.addColorStop(0, 'rgba(232, 121, 249, ' + (0.65 * glowAlpha) + ')');
+  halo.addColorStop(0.5, 'rgba(168, 85, 247, ' + (0.35 * glowAlpha) + ')');
+  halo.addColorStop(1, 'rgba(168, 85, 247, 0)');
+  ctx.fillStyle = halo;
+  ctx.beginPath();
+  ctx.arc(0, 0, r * 1.9, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Orb body
+  ctx.beginPath();
+  ctx.arc(0, 0, r, 0, Math.PI * 2);
+  ctx.fillStyle = 'rgba(233, 213, 255, ' + (0.85 * glowAlpha) + ')';
+  ctx.shadowBlur = 24;
+  ctx.shadowColor = '#c026d3';
+  ctx.fill();
+
+  // Inner symbol (dark purple stroke)
+  ctx.shadowBlur = 0;
+  ctx.strokeStyle = '#3b0764';
+  ctx.lineWidth = Math.max(3, r * 0.14);
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+  const s = r * 0.48;
+
+  ctx.beginPath();
+  if (shape === 'triangle') {
+    ctx.moveTo(-s, -s * 0.65);
+    ctx.lineTo(s, -s * 0.65);
+    ctx.lineTo(0, s * 0.95);
+    ctx.closePath();
+  } else if (shape === 'circle') {
+    ctx.arc(0, 0, s * 0.85, 0, Math.PI * 2);
+  } else if (shape === 'diamond') {
+    ctx.moveTo(0, -s);
+    ctx.lineTo(s, 0);
+    ctx.lineTo(0, s);
+    ctx.lineTo(-s, 0);
+    ctx.closePath();
+  } else {
+    ctx.moveTo(-s, 0);
+    ctx.lineTo(s, 0);
+    ctx.moveTo(0, -s);
+    ctx.lineTo(0, s);
+  }
+  ctx.stroke();
+  ctx.restore();
+}
+
+function drawSmoothClosedCurve(points) {
+  const n = points.length;
+  ctx.beginPath();
+  for (let i = 0; i < n; i++) {
+    const p0 = points[i];
+    const p1 = points[(i + 1) % n];
+    const mx = (p0.x + p1.x) / 2;
+    const my = (p0.y + p1.y) / 2;
+    if (i === 0) {
+      const prev = points[n - 1];
+      ctx.moveTo((prev.x + p0.x) / 2, (prev.y + p0.y) / 2);
+    }
+    ctx.quadraticCurveTo(p0.x, p0.y, mx, my);
+  }
+  ctx.closePath();
+}
+
 window.renderFrame = (bars, bass, t) => {
-  // 1. Background with bass zoom
-  ctx.fillStyle = '#070912';
+  // 1. Deep purple-tinted background with bass zoom & shake
+  ctx.fillStyle = '#090312';
   ctx.fillRect(0, 0, W, H);
 
   if (bgImg) {
-    const scale = Math.max(W / bgImg.width, H / bgImg.height) * (1.03 + bass * 0.06);
+    const scale = Math.max(W / bgImg.width, H / bgImg.height) * (1.04 + bass * 0.07);
     const dw = bgImg.width * scale;
     const dh = bgImg.height * scale;
-    const shakeX = (Math.sin(t * 28) * bass) * 6;
-    const shakeY = (Math.cos(t * 24) * bass) * 6;
+    const shakeX = Math.sin(t * 32) * bass * 10;
+    const shakeY = Math.cos(t * 27) * bass * 10;
     ctx.save();
-    ctx.globalAlpha = 0.72;
+    ctx.filter = 'grayscale(100%) contrast(1.15) brightness(0.62)';
     ctx.drawImage(bgImg, (W - dw) / 2 + shakeX, (H - dh) / 2 + shakeY, dw, dh);
     ctx.restore();
+
+    // Signature Avee Phonk deep purple tint overlay
+    ctx.save();
+    ctx.globalCompositeOperation = 'multiply';
+    ctx.fillStyle = '#6b21a8';
+    ctx.fillRect(0, 0, W, H);
+    ctx.globalCompositeOperation = 'screen';
+    ctx.fillStyle = 'rgba(126, 34, 206, 0.28)';
+    ctx.fillRect(0, 0, W, H);
+    ctx.restore();
   } else {
-    const grad = ctx.createRadialGradient(cx, cy, minDim * 0.05, cx, cy, minDim * 0.85);
-    grad.addColorStop(0, CFG.secondaryColor + '55');
-    grad.addColorStop(0.55, '#0b1024');
-    grad.addColorStop(1, '#05070e');
+    const grad = ctx.createRadialGradient(cx, cy * 0.8, minDim * 0.05, cx, cy, Math.max(W, H) * 0.75);
+    grad.addColorStop(0, '#4c1d95');
+    grad.addColorStop(0.5, '#1e0b36');
+    grad.addColorStop(1, '#07020e');
     ctx.fillStyle = grad;
     ctx.fillRect(0, 0, W, H);
   }
 
-  // Dark vignette overlay
-  const vig = ctx.createRadialGradient(cx, cy, minDim * 0.18, cx, cy, Math.max(W, H) * 0.75);
-  vig.addColorStop(0, 'rgba(7,9,18,0.18)');
-  vig.addColorStop(1, 'rgba(4,6,14,0.82)');
+  // Vignette
+  const vig = ctx.createRadialGradient(cx, cy, minDim * 0.2, cx, cy, Math.max(W, H) * 0.72);
+  vig.addColorStop(0, 'rgba(12, 4, 24, 0.08)');
+  vig.addColorStop(1, 'rgba(5, 2, 12, 0.84)');
   ctx.fillStyle = vig;
   ctx.fillRect(0, 0, W, H);
 
-  // 2. Floating neon particles
-  for (const p of particles) {
-    p.x += p.vx * (1 + bass * 3.5);
-    p.y += p.vy * (1 + bass * 4.5);
-    if (p.y < -10) { p.y = H + 10; p.x = Math.random() * W; }
-    if (p.x < -10) p.x = W + 10;
-    if (p.x > W + 10) p.x = -10;
-    ctx.beginPath();
-    ctx.arc(p.x, p.y, p.r * (1 + bass * 0.6), 0, Math.PI * 2);
-    ctx.fillStyle = p.r > 3 ? CFG.primaryColor : CFG.secondaryColor;
-    ctx.globalAlpha = p.a * (0.5 + bass * 0.5);
-    ctx.fill();
-  }
-  ctx.globalAlpha = 1;
+  // 2. Flying neon purple sparks
+  for (const p of sparks) {
+    p.x += p.vx * (1 + bass * 4);
+    p.y += p.vy * (1 + bass * 5);
+    if (p.y < -30) { p.y = H + 20; p.x = Math.random() * W; }
+    if (p.x < -30) p.x = W + 20;
+    if (p.x > W + 30) p.x = -20;
 
-  // 3. Avee-style Circular Spectrum Ring
-  const baseRadius = minDim * (0.20 + bass * 0.03);
-  const maxBarLen = minDim * 0.21;
-  const count = bars.length;
-
-  ctx.save();
-  ctx.translate(cx, cy);
-  ctx.shadowBlur = 22;
-  ctx.shadowColor = CFG.primaryColor;
-
-  for (let i = 0; i < count; i++) {
-    const angle = (i / count) * Math.PI * 2 - Math.PI / 2;
-    const val = bars[i];
-    const barH = 10 + val * maxBarLen;
-    const x1 = Math.cos(angle) * baseRadius;
-    const y1 = Math.sin(angle) * baseRadius;
-    const x2 = Math.cos(angle) * (baseRadius + barH);
-    const y2 = Math.sin(angle) * (baseRadius + barH);
-
-    const g = ctx.createLinearGradient(x1, y1, x2, y2);
-    g.addColorStop(0, CFG.secondaryColor);
-    g.addColorStop(0.65, CFG.primaryColor);
-    g.addColorStop(1, CFG.glowColor);
-
-    ctx.strokeStyle = g;
-    ctx.lineWidth = Math.max(5, (minDim * 0.0085));
+    ctx.save();
+    ctx.strokeStyle = '#f5d0fe';
+    ctx.shadowBlur = 14;
+    ctx.shadowColor = '#a855f7';
+    ctx.lineWidth = 3.5;
     ctx.lineCap = 'round';
+    ctx.globalAlpha = p.a * (0.5 + bass * 0.5);
     ctx.beginPath();
-    ctx.moveTo(x1, y1);
-    ctx.lineTo(x2, y2);
+    ctx.moveTo(p.x, p.y);
+    ctx.lineTo(p.x + p.vx * 3, p.y + p.len);
     ctx.stroke();
+    ctx.restore();
   }
-  ctx.restore();
 
-  // 4. Bottom Mirror Bars
-  const bottomBarW = (W * 0.84) / count;
-  const startX = W * 0.08;
-  const baseY = H * 0.88;
+  // 3. PlayStation-style glowing orbs (behind/below the wing ring)
+  for (let i = 0; i < orbs.length; i++) {
+    const o = orbs[i];
+    const barVal = bars[(i * 4) % bars.length];
+    const floatY = Math.sin(t * 2.4 + o.phase) * (minDim * 0.012);
+    const ox = cx + o.dx * minDim;
+    const oy = cy + o.dy * minDim + floatY;
+    const r = minDim * o.size * (0.92 + bass * 0.22 + barVal * 0.14);
+    drawOrb(ox, oy, r, o.shape, o.bright * (0.78 + bass * 0.22));
+  }
+
+  // 4. Symmetrical Mirrored Phonk Wing-Wave Spectrum
+  const baseR = minDim * (0.245 + bass * 0.025);
+  const halfPts = 36;
+  const outerPts = [];
+  const innerPts = [];
+
+  // Build mirrored right side (top -> bottom) then left side (bottom -> top)
+  for (let side = 0; side < 2; side++) {
+    for (let i = 0; i < halfPts; i++) {
+      const idx = side === 0 ? i : halfPts - 1 - i;
+      const u = idx / (halfPts - 1); // 0 = top, 1 = bottom
+      const angle = side === 0
+        ? -Math.PI / 2 + u * Math.PI
+        : Math.PI / 2 + (1 - u) * Math.PI;
+
+      // Wing-shape envelope: massive lobes on upper-sides (u ~ 0.18 - 0.52), tight at top & bottom
+      const wingEnv = Math.pow(Math.sin(Math.pow(u, 0.72) * Math.PI), 1.45);
+      const earBoost = Math.exp(-Math.pow((u - 0.28) / 0.18, 2)) * 1.15;
+      const barIndex = Math.min(bars.length - 1, Math.floor(u * (bars.length * 0.85)));
+      const audioVal = bars[barIndex];
+
+      const flare = minDim * (0.015 + (wingEnv * 0.21 + earBoost * 0.17) * (0.42 + audioVal * 0.78 + bass * 0.35));
+      const rOuter = baseR + flare;
+      const rInner = baseR + flare * 0.78;
+
+      outerPts.push({ x: cx + Math.cos(angle) * rOuter, y: cy + Math.sin(angle) * rOuter });
+      innerPts.push({ x: cx + Math.cos(angle) * rInner, y: cy + Math.sin(angle) * rInner });
+    }
+  }
+
+  // Dark wing fill
   ctx.save();
-  ctx.globalAlpha = 0.85;
-  for (let i = 0; i < count; i++) {
-    const h = 6 + bars[i] * (H * 0.09);
-    ctx.fillStyle = i % 2 === 0 ? CFG.primaryColor : CFG.secondaryColor;
-    ctx.fillRect(startX + i * bottomBarW, baseY - h, bottomBarW * 0.62, h);
-  }
+  drawSmoothClosedCurve(outerPts);
+  ctx.fillStyle = 'rgba(7, 2, 14, 0.88)';
+  ctx.shadowBlur = 45;
+  ctx.shadowColor = '#a855f7';
+  ctx.fill();
+
+  // Outer electric purple neon glow
+  ctx.lineWidth = minDim * 0.024;
+  ctx.strokeStyle = '#a855f7';
+  ctx.shadowBlur = 38;
+  ctx.shadowColor = '#c026d3';
+  ctx.stroke();
+
+  // Bright white-lavender hot core
+  ctx.lineWidth = minDim * 0.010;
+  ctx.strokeStyle = '#fdf4ff';
+  ctx.shadowBlur = 14;
+  ctx.shadowColor = '#f0abfc';
+  ctx.stroke();
+
+  // Secondary inner parallel wave line
+  drawSmoothClosedCurve(innerPts);
+  ctx.lineWidth = minDim * 0.0045;
+  ctx.strokeStyle = 'rgba(233, 213, 255, 0.72)';
+  ctx.shadowBlur = 12;
+  ctx.shadowColor = '#a855f7';
+  ctx.stroke();
   ctx.restore();
 
-  // 5. Center Pulsing Circle / Logo
-  const logoR = baseRadius * 0.88;
+  // 5. Center Dark Glossy Circle + Logo
+  const logoR = baseR * 0.94;
   ctx.save();
   ctx.beginPath();
   ctx.arc(cx, cy, logoR, 0, Math.PI * 2);
   ctx.closePath();
-  ctx.fillStyle = '#0c1020';
+  ctx.fillStyle = '#06020c';
   ctx.fill();
-  ctx.lineWidth = 6;
-  ctx.strokeStyle = CFG.primaryColor;
-  ctx.shadowBlur = 28;
-  ctx.shadowColor = CFG.primaryColor;
-  ctx.stroke();
 
   if (logoImg) {
+    ctx.save();
     ctx.clip();
     const s = Math.max((logoR * 2) / logoImg.width, (logoR * 2) / logoImg.height);
     ctx.drawImage(logoImg, cx - (logoImg.width * s) / 2, cy - (logoImg.height * s) / 2, logoImg.width * s, logoImg.height * s);
+    ctx.restore();
   } else {
-    ctx.fillStyle = '#ffffff';
-    ctx.font = '700 ' + Math.round(logoR * 0.28) + 'px sans-serif';
+    ctx.fillStyle = '#c084fc';
+    ctx.shadowBlur = 22;
+    ctx.shadowColor = '#a855f7';
+    ctx.font = '900 ' + Math.round(logoR * 0.34) + 'px sans-serif';
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
-    ctx.fillText(CFG.channelName.slice(0, 14), cx, cy);
+    ctx.fillText(CFG.channelName.slice(0, 10).toUpperCase(), cx, cy);
   }
+
+  // Crisp glowing inner rim
+  ctx.beginPath();
+  ctx.arc(cx, cy, logoR, 0, Math.PI * 2);
+  ctx.lineWidth = 5;
+  ctx.strokeStyle = '#e9d5ff';
+  ctx.shadowBlur = 20;
+  ctx.shadowColor = '#a855f7';
+  ctx.stroke();
   ctx.restore();
 
-  // 6. Track Title & Channel Label
+  // 6. Track Title at bottom
   ctx.save();
   ctx.textAlign = 'center';
-  ctx.shadowBlur = 16;
-  ctx.shadowColor = CFG.primaryColor;
-  ctx.fillStyle = '#ffffff';
-  ctx.font = '800 ' + Math.round(minDim * 0.045) + 'px sans-serif';
-  ctx.fillText(TRACK_TITLE.slice(0, 32), cx, H * 0.77);
+  ctx.shadowBlur = 18;
+  ctx.shadowColor = '#a855f7';
+  ctx.fillStyle = '#fdf4ff';
+  ctx.font = '800 ' + Math.round(minDim * 0.044) + 'px sans-serif';
+  ctx.fillText(TRACK_TITLE.slice(0, 30).toUpperCase(), cx, H * 0.87);
 
-  ctx.shadowBlur = 0;
-  ctx.fillStyle = CFG.primaryColor;
-  ctx.font = '600 ' + Math.round(minDim * 0.026) + 'px sans-serif';
-  ctx.fillText(CFG.channelName.toUpperCase(), cx, H * 0.815);
+  ctx.shadowBlur = 10;
+  ctx.fillStyle = '#c084fc';
+  ctx.font = '600 ' + Math.round(minDim * 0.025) + 'px sans-serif';
+  ctx.fillText(CFG.channelName.toUpperCase(), cx, H * 0.91);
   ctx.restore();
 
   return canvas.toDataURL('image/jpeg', 0.90).slice(23);
@@ -410,18 +545,17 @@ async function renderVideo(audioPath, outputPath, cfg, trackTitle) {
     await page.setContent(buildHtml(cfg, trackTitle, bgDataUrl, logoDataUrl));
     await page.evaluate(() => window.initAssets());
 
-    let prevBars = new Array(64).fill(0);
+    let prevBars = new Array(48).fill(0);
     let prevBass = 0;
 
     for (let f = 0; f < totalFrames; f++) {
       const sampleOffset = Math.floor((f / FPS) * 44100);
-      const { bars, bass } = computeSpectrum(samples, sampleOffset, 2048, 64, cfg.sensitivity);
+      const { bars, bass } = computeSpectrum(samples, sampleOffset, 2048, 48, cfg.sensitivity);
 
-      // Smooth attack/release for Avee feel
       const smoothBars = bars.map((v, idx) =>
-        v > prevBars[idx] ? prevBars[idx] * 0.35 + v * 0.65 : prevBars[idx] * 0.78 + v * 0.22
+        v > prevBars[idx] ? prevBars[idx] * 0.30 + v * 0.70 : prevBars[idx] * 0.76 + v * 0.24
       );
-      const smoothBass = bass > prevBass ? prevBass * 0.3 + bass * 0.7 : prevBass * 0.75 + bass * 0.25;
+      const smoothBass = bass > prevBass ? prevBass * 0.28 + bass * 0.72 : prevBass * 0.74 + bass * 0.26;
       prevBars = smoothBars;
       prevBass = smoothBass;
 
@@ -448,10 +582,9 @@ async function renderVideo(audioPath, outputPath, cfg, trackTitle) {
 
 async function main() {
   let trackName = 'unknown';
-  let templateId = 'neon-ring';
+  let templateId = 'phonk-wings';
 
   try {
-    // 1. Supabase settings load karo
     const { data: settingsRow } = await supabase
       .from('settings')
       .select('config')
@@ -461,7 +594,6 @@ async function main() {
     const cfg = normalizeConfig(settingsRow?.config || {});
     templateId = cfg.templateId;
 
-    // 2. Music-Queue se oldest audio uthao
     const audioFile = await getNextAudioFile();
     if (!audioFile) {
       console.log('Music-Queue folder khali hai — aaj upload karne ke liye koi audio nahi mili.');
@@ -477,10 +609,8 @@ async function main() {
     console.log(`Downloading from Drive: ${audioFile.name}`);
     await downloadDriveFile(audioFile.id, localAudio);
 
-    // 3. Video render karo
     const duration = await renderVideo(localAudio, localVideo, cfg, cleanTitle);
 
-    // 4. YouTube par upload karo
     const isShort = cfg.aspectRatio === '9:16' && duration <= 60;
     const ytTitle = isShort ? `${cleanTitle} #Shorts` : cleanTitle;
     console.log(`Uploading to YouTube (${YOUTUBE_PRIVACY}): ${ytTitle}`);
@@ -507,7 +637,6 @@ async function main() {
     const youtubeUrl = `https://youtu.be/${videoId}`;
     console.log(`Uploaded successfully: ${youtubeUrl}`);
 
-    // 5. Audio file ko Music-Done mein move karo
     await drive.files.update({
       fileId: audioFile.id,
       addParents: DRIVE_DONE_FOLDER_ID,
@@ -515,7 +644,6 @@ async function main() {
       fields: 'id, parents',
     });
 
-    // 6. Supabase uploads_log mein save karo
     await supabase.from('uploads_log').insert({
       track_name: trackName,
       template_id: templateId,
