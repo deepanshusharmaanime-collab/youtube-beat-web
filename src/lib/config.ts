@@ -10,6 +10,7 @@ import type {
   CustomVizOverlayRole,
   CustomVizParticleType,
   CustomVizSpectrumStyle,
+  LongVideoModeConfig,
   PrivacySetting,
   TemplateId,
   UploadLog,
@@ -20,6 +21,15 @@ export const CONFIG_STORAGE_KEY = 'autobeat:config';
 export const STORAGE_BUCKET = 'visualizer-assets';
 export const MAX_IMAGE_BYTES = 8 * 1024 * 1024;
 export const MAX_LOCAL_DATA_URL_BYTES = 1.5 * 1024 * 1024;
+
+export const DEFAULT_LONG_VIDEO_MODE: LongVideoModeConfig = {
+  enabled: true,
+  autoFetchArtwork: true,
+  zoomIntensity: 75,
+  shakeIntensity: 70,
+  beatFlash: true,
+  hueShiftDrops: true,
+};
 
 export const DEFAULT_CONFIG: VisualizerConfig = {
   templateId: 'phonk',
@@ -40,6 +50,7 @@ export const DEFAULT_CONFIG: VisualizerConfig = {
   autoMetadata: true,
   scheduleLabel: '7:00 PM IST',
   customViz: null,
+  longVideoMode: { ...DEFAULT_LONG_VIDEO_MODE },
 };
 
 const VALID_TEMPLATES: readonly TemplateId[] = [
@@ -210,6 +221,43 @@ function normalizeCustomViz(
   };
 }
 
+function normalizeLongVideoMode(input: unknown): LongVideoModeConfig {
+  if (typeof input !== 'object' || input === null) {
+    return { ...DEFAULT_LONG_VIDEO_MODE };
+  }
+  const record = input as Record<string, unknown>;
+  return {
+    enabled:
+      typeof record.enabled === 'boolean'
+        ? record.enabled
+        : DEFAULT_LONG_VIDEO_MODE.enabled,
+    autoFetchArtwork:
+      typeof record.autoFetchArtwork === 'boolean'
+        ? record.autoFetchArtwork
+        : DEFAULT_LONG_VIDEO_MODE.autoFetchArtwork,
+    zoomIntensity: clampNumber(
+      record.zoomIntensity,
+      0,
+      100,
+      DEFAULT_LONG_VIDEO_MODE.zoomIntensity
+    ),
+    shakeIntensity: clampNumber(
+      record.shakeIntensity,
+      0,
+      100,
+      DEFAULT_LONG_VIDEO_MODE.shakeIntensity
+    ),
+    beatFlash:
+      typeof record.beatFlash === 'boolean'
+        ? record.beatFlash
+        : DEFAULT_LONG_VIDEO_MODE.beatFlash,
+    hueShiftDrops:
+      typeof record.hueShiftDrops === 'boolean'
+        ? record.hueShiftDrops
+        : DEFAULT_LONG_VIDEO_MODE.hueShiftDrops,
+  };
+}
+
 export function normalizeConfig(input: unknown): VisualizerConfig {
   if (typeof input !== 'object' || input === null) {
     return { ...DEFAULT_CONFIG };
@@ -255,6 +303,7 @@ export function normalizeConfig(input: unknown): VisualizerConfig {
     typeof record.bassBoost === 'boolean' ? record.bassBoost : DEFAULT_CONFIG.bassBoost;
 
   const customViz = normalizeCustomViz(record.customViz, glowColor);
+  const longVideoMode = normalizeLongVideoMode(record.longVideoMode);
 
   return {
     templateId: templateId === 'custom-viz' && !customViz ? 'phonk' : templateId,
@@ -275,6 +324,7 @@ export function normalizeConfig(input: unknown): VisualizerConfig {
     autoMetadata,
     scheduleLabel: DEFAULT_CONFIG.scheduleLabel,
     customViz,
+    longVideoMode,
   };
 }
 
@@ -331,6 +381,7 @@ export function serializeConfigForExport(config: VisualizerConfig): string {
     autoMetadata: clean.autoMetadata,
     scheduleLabel: clean.scheduleLabel,
     customViz: clean.customViz,
+    longVideoMode: clean.longVideoMode,
   };
   return JSON.stringify(payload, null, 2);
 }

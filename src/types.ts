@@ -8,6 +8,17 @@ export type UploadStatus = 'queued' | 'processing' | 'success' | 'failed';
 
 export type AppTab = 'studio' | 'automation';
 
+export type PreviewMode = 'shorts' | 'long-edit';
+
+export interface LongVideoModeConfig {
+  enabled: boolean;
+  autoFetchArtwork: boolean;
+  zoomIntensity: number;
+  shakeIntensity: number;
+  beatFlash: boolean;
+  hueShiftDrops: boolean;
+}
+
 export type ToastVariant = 'success' | 'error' | 'info';
 
 export interface ToastItem {
@@ -149,6 +160,7 @@ export interface VisualizerConfig {
   autoMetadata: boolean;
   scheduleLabel: string;
   customViz: CustomVizConfig | null;
+  longVideoMode: LongVideoModeConfig;
 }
 
 export interface UploadLog {
@@ -174,6 +186,7 @@ export interface RenderAssets {
   background?: CanvasImageSource;
   rawBackground?: CanvasImageSource;
   grayBackground?: CanvasImageSource;
+  longEditArtwork?: CanvasImageSource;
   logo?: CanvasImageSource;
   overlays?: Record<string, CanvasImageSource>;
 }

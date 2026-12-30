@@ -1,11 +1,13 @@
 import { useEffect, useRef, useState } from 'react';
 import { createIdleSimulatorState, generateIdleFrame } from './idleSimulator';
 import { mulberry32 } from './particles';
-import { TEMPLATES } from './templates';
-import type { AudioFrame, RenderAssets, VisualizerConfig } from '../types';
+import { TEMPLATES, renderLongEdit } from './templates';
+import type { AudioFrame, PreviewMode, RenderAssets, VisualizerConfig } from '../types';
 
 interface VisualizerCanvasProps {
   config: VisualizerConfig;
+  previewMode: PreviewMode;
+  longEditArtworkUrl: string | null;
   getAudioFrame: (nowMs: number) => AudioFrame | null;
   active: boolean;
 }
@@ -104,6 +106,8 @@ function buildCircularLogoCanvas(img: HTMLImageElement, size = 360): HTMLCanvasE
 
 export function VisualizerCanvas({
   config,
+  previewMode,
+  longEditArtworkUrl,
   getAudioFrame,
   active,
 }: VisualizerCanvasProps) {
@@ -111,9 +115,11 @@ export function VisualizerCanvas({
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
 
   const configRef = useRef<VisualizerConfig>(config);
+  const previewModeRef = useRef<PreviewMode>(previewMode);
   const getAudioFrameRef = useRef(getAudioFrame);
   const activeRef = useRef(active);
   configRef.current = config;
+  previewModeRef.current = previewMode;
   getAudioFrameRef.current = getAudioFrame;
   activeRef.current = active;
 
@@ -123,9 +129,11 @@ export function VisualizerCanvas({
   const rngRef = useRef<() => number>(mulberry32(0xa07b3a7));
   const [sizeTick, setSizeTick] = useState(0);
 
+  const effectiveAspect = previewMode === 'long-edit' ? '16:9' : config.aspectRatio;
+
   // Capped internal preview resolution for smooth 60fps
-  const maxLogicalW = config.aspectRatio === '9:16' ? 540 : 960;
-  const maxLogicalH = config.aspectRatio === '9:16' ? 960 : 540;
+  const maxLogicalW = effectiveAspect === '9:16' ? 540 : 960;
+  const maxLogicalH = effectiveAspect === '9:16' ? 960 : 540;
 
   // Cache pre-blurred, raw, and grayscale background canvases outside pure templates.ts
   useEffect(() => {
@@ -160,6 +168,40 @@ export function VisualizerCanvas({
       cancelled = true;
     };
   }, [config.backgroundUrl, maxLogicalW, maxLogicalH]);
+
+  // Cache fetched Long-Edit artwork outside pure templates.ts
+  useEffect(() => {
+    let cancelled = false;
+    if (!longEditArtworkUrl) {
+      assetsRef.current.longEditArtwork = undefined;
+      return;
+    }
+
+    const loadPlain = () =>
+      new Promise<HTMLImageElement>((resolve, reject) => {
+        const img = new Image();
+        img.onload = () => resolve(img);
+        img.onerror = () => reject(new Error('Artwork load failed'));
+        img.src = longEditArtworkUrl;
+      });
+
+    void loadImageElement(longEditArtworkUrl)
+      .catch(() => loadPlain())
+      .then((img) => {
+        if (!cancelled) {
+          assetsRef.current.longEditArtwork = img;
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          assetsRef.current.longEditArtwork = undefined;
+        }
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [longEditArtworkUrl]);
 
   // Cache extracted overlay images for custom-viz templates
   const overlayKey = config.customViz?.overlays
@@ -251,7 +293,7 @@ export function VisualizerCanvas({
     const targetH = Math.min(maxLogicalH, desiredH);
 
     // Keep exact aspect ratio on internal buffer
-    const aspect = config.aspectRatio === '9:16' ? 9 / 16 : 16 / 9;
+    const aspect = effectiveAspect === '9:16' ? 9 / 16 : 16 / 9;
     let bufferW = targetW;
     let bufferH = Math.round(bufferW / aspect);
     if (bufferH > maxLogicalH) {
@@ -263,7 +305,7 @@ export function VisualizerCanvas({
       canvas.width = Math.max(180, bufferW);
       canvas.height = Math.max(180, bufferH);
     }
-  }, [config.aspectRatio, maxLogicalW, maxLogicalH, sizeTick]);
+  }, [effectiveAspect, maxLogicalW, maxLogicalH, sizeTick]);
 
   // Single rAF loop; pauses when tab hidden or Automation tab is open
   useEffect(() => {
@@ -328,7 +370,11 @@ export function VisualizerCanvas({
         scratch: scratchRef.current,
       };
 
-      template.render(ctx, renderState);
+      if (previewModeRef.current === 'long-edit') {
+        renderLongEdit(ctx, renderState);
+      } else {
+        template.render(ctx, renderState);
+      }
     };
 
     rafId = window.requestAnimationFrame(frame);
@@ -339,7 +385,7 @@ export function VisualizerCanvas({
     };
   }, [active]);
 
-  const isPortrait = config.aspectRatio === '9:16';
+  const isPortrait = effectiveAspect === '9:16';
 
   return (
     <div

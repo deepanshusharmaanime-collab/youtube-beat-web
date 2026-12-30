@@ -55,12 +55,24 @@ function drawCoverImage(
   height: number,
   scale = 1
 ): void {
+  const natW =
+    'naturalWidth' in image && typeof image.naturalWidth === 'number' && image.naturalWidth > 0
+      ? image.naturalWidth
+      : 0;
+  const natH =
+    'naturalHeight' in image && typeof image.naturalHeight === 'number' && image.naturalHeight > 0
+      ? image.naturalHeight
+      : 0;
   const srcWidth =
-    'width' in image && typeof image.width === 'number' && image.width > 0
+    natW > 0
+      ? natW
+      : 'width' in image && typeof image.width === 'number' && image.width > 0
       ? image.width
       : width;
   const srcHeight =
-    'height' in image && typeof image.height === 'number' && image.height > 0
+    natH > 0
+      ? natH
+      : 'height' in image && typeof image.height === 'number' && image.height > 0
       ? image.height
       : height;
 
@@ -1749,6 +1761,320 @@ function renderCustomViz(ctx: CanvasRenderingContext2D, s: RenderState): void {
 
   drawVignette(ctx, width, height, 0.44);
   drawWatermark(ctx, s, logoGlow);
+}
+
+// ---------------------------------------------------------------------------
+// 6. Long-Video Auto-Mode (> 1 Min Full-Screen Phonk Motion Edit)
+// ---------------------------------------------------------------------------
+interface LongEditScratch {
+  sparks: Particle[];
+  orbs: Particle[];
+  orbsInit: boolean;
+  spawnAccum: number;
+  zoomPunch: number;
+  echoStrength: number;
+  flashAlpha: number;
+  rollingBass: number;
+  lastDropTime: number;
+  dropCount: number;
+  currentHue: number;
+  targetHue: number;
+  shakeX: number;
+  shakeY: number;
+  shakeRot: number;
+}
+
+function getLongEditScratch(scratch: Record<string, unknown>): LongEditScratch {
+  if (!scratch.longEdit) {
+    scratch.longEdit = {
+      sparks: createParticlePool(200),
+      orbs: createParticlePool(48),
+      orbsInit: false,
+      spawnAccum: 0,
+      zoomPunch: 0,
+      echoStrength: 0,
+      flashAlpha: 0,
+      rollingBass: 0,
+      lastDropTime: -10,
+      dropCount: 0,
+      currentHue: 0,
+      targetHue: 0,
+      shakeX: 0,
+      shakeY: 0,
+      shakeRot: 0,
+    } satisfies LongEditScratch;
+  }
+  return scratch.longEdit as LongEditScratch;
+}
+
+function drawLongEditFallbackBackdrop(
+  ctx: CanvasRenderingContext2D,
+  width: number,
+  height: number,
+  time: number,
+  bass: number,
+  glow: Rgb,
+  secondary: Rgb
+): void {
+  const cx = width * (0.5 + Math.sin(time * 0.25) * 0.14);
+  const cy = height * (0.48 + Math.cos(time * 0.2) * 0.12);
+  const base = ctx.createLinearGradient(0, 0, width, height);
+  base.addColorStop(0, '#04060f');
+  base.addColorStop(0.5, '#090717');
+  base.addColorStop(1, '#05040b');
+  ctx.fillStyle = base;
+  ctx.fillRect(-width * 0.2, -height * 0.2, width * 1.4, height * 1.4);
+
+  const aura1 = ctx.createRadialGradient(cx, cy, 0, cx, cy, Math.hypot(width, height) * 0.56);
+  aura1.addColorStop(0, rgba(glow, 0.42 + bass * 0.25));
+  aura1.addColorStop(0.45, rgba(secondary, 0.22 + bass * 0.12));
+  aura1.addColorStop(1, 'rgba(0,0,0,0)');
+  ctx.fillStyle = aura1;
+  ctx.fillRect(-width * 0.2, -height * 0.2, width * 1.4, height * 1.4);
+
+  const aura2 = ctx.createRadialGradient(
+    width - cx * 0.7,
+    height * 0.8,
+    0,
+    width - cx * 0.7,
+    height * 0.8,
+    Math.hypot(width, height) * 0.48
+  );
+  aura2.addColorStop(0, rgba(mixRgb(glow, { r: 255, g: 56, b: 100 }, 0.55), 0.34 + bass * 0.18));
+  aura2.addColorStop(1, 'rgba(0,0,0,0)');
+  ctx.fillStyle = aura2;
+  ctx.fillRect(-width * 0.2, -height * 0.2, width * 1.4, height * 1.4);
+}
+
+/**
+ * Pure, framework-agnostic full-screen Phonk AMV background edit renderer
+ * for tracks > 60s. Completely hides logos, rings, waves, and .viz overlays.
+ */
+export function renderLongEdit(ctx: CanvasRenderingContext2D, s: RenderState): void {
+  const { width, height, dt, time, bass, treble, beat, beatStrength, config, assets, rng } = s;
+  const minDim = Math.min(width, height);
+  const cx = width * 0.5;
+  const cy = height * 0.5;
+  const lm = config.longVideoMode;
+  const ls = getLongEditScratch(s.scratch);
+
+  const zoomNorm = clamp(lm.zoomIntensity / 100, 0, 1);
+  const shakeNorm = clamp(lm.shakeIntensity / 100, 0, 1);
+  const glow = hexToRgb(config.glowColor || '#00f0ff');
+  const secondary = hexToRgb(config.secondaryColor || '#8b5cf6');
+
+  // Seed ambient bokeh orbs once deterministically
+  if (!ls.orbsInit) {
+    for (let i = 0; i < 32; i += 1) {
+      spawnStardustParticle(ls.orbs, width, height, rng, true);
+    }
+    ls.orbsInit = true;
+  }
+
+  // Rolling bass average & beat-drop spike detection
+  const prevRolling = ls.rollingBass;
+  const dropDelta = bass - prevRolling;
+  ls.rollingBass += (bass - ls.rollingBass) * clamp(dt * 2.4, 0.02, 0.2);
+
+  const isBeatDrop =
+    time - ls.lastDropTime > 0.28 &&
+    ((dropDelta > 0.17 && bass > 0.36) || (beat && beatStrength > 0.72));
+
+  if (isBeatDrop) {
+    ls.lastDropTime = time;
+    ls.dropCount += 1;
+    ls.zoomPunch = Math.max(ls.zoomPunch, (0.08 + beatStrength * 0.16) * (0.35 + zoomNorm * 0.95));
+    ls.echoStrength = Math.max(ls.echoStrength, clamp(0.48 + beatStrength * 0.45, 0, 1));
+    if (lm.beatFlash) {
+      ls.flashAlpha = Math.max(ls.flashAlpha, clamp(0.28 + beatStrength * 0.34, 0.25, 0.68));
+    }
+    if (lm.hueShiftDrops && ls.dropCount % 2 === 0) {
+      ls.targetHue = (ls.targetHue + 42 + Math.round(rng() * 36)) % 360;
+    }
+  } else if (beat) {
+    ls.zoomPunch = Math.max(ls.zoomPunch, (0.04 + beatStrength * 0.09) * (0.3 + zoomNorm * 0.85));
+    ls.echoStrength = Math.max(ls.echoStrength, clamp(0.24 + beatStrength * 0.32, 0, 0.78));
+  }
+
+  // Smooth decays
+  ls.zoomPunch *= Math.exp(-dt * 7.2);
+  ls.echoStrength *= Math.exp(-dt * 5.8);
+  ls.flashAlpha *= Math.exp(-dt * 9.5);
+  if (!lm.hueShiftDrops) {
+    ls.targetHue = 0;
+  }
+  ls.currentHue += (ls.targetHue - ls.currentHue) * clamp(dt * 4.5, 0.05, 0.5);
+
+  // Camera shake on bass kicks
+  if (beat) {
+    const kick = clamp(0.45 + beatStrength * 0.75, 0.4, 1.25);
+    const maxShift = minDim * 0.045 * shakeNorm * kick;
+    ls.shakeX = (rng() * 2 - 1) * maxShift;
+    ls.shakeY = (rng() * 2 - 1) * maxShift;
+    ls.shakeRot = (rng() * 2 - 1) * 0.028 * shakeNorm * kick;
+  }
+  const shakeDecay = Math.exp(-dt * 11);
+  ls.shakeX *= shakeDecay;
+  ls.shakeY *= shakeDecay;
+  ls.shakeRot *= shakeDecay;
+
+  // Continuous breathing zoom + bass zoom punch + floating pan/tilt
+  const breathZoom = 1.12 + 0.055 * (0.25 + zoomNorm * 0.75) * Math.sin(time * 0.62);
+  const totalZoom = breathZoom + ls.zoomPunch + bass * 0.045 * zoomNorm;
+
+  const panX = Math.sin(time * 0.46) * width * 0.024 * (0.3 + shakeNorm * 0.7);
+  const panY = Math.cos(time * 0.38) * height * 0.022 * (0.3 + shakeNorm * 0.7);
+  const tilt = Math.sin(time * 0.31) * 0.022 * (0.25 + shakeNorm * 0.75);
+
+  const bgImage = assets.longEditArtwork ?? assets.rawBackground ?? assets.background;
+  const hueDeg = Math.round(ls.currentHue % 360);
+  const contrastPct = Math.round(108 + bass * 18);
+  const satPct = Math.round(115 + bass * 28);
+
+  // 1. Primary animated full-screen background
+  ctx.fillStyle = '#04050a';
+  ctx.fillRect(0, 0, width, height);
+
+  ctx.save();
+  ctx.translate(cx + panX + ls.shakeX, cy + panY + ls.shakeY);
+  ctx.rotate(tilt + ls.shakeRot);
+  ctx.translate(-cx, -cy);
+
+  if (bgImage) {
+    ctx.save();
+    if ('filter' in ctx) {
+      ctx.filter = `hue-rotate(${hueDeg}deg) contrast(${contrastPct}%) saturate(${satPct}%) brightness(0.84)`;
+    }
+    drawCoverImage(ctx, bgImage, width, height, totalZoom);
+    ctx.restore();
+  } else {
+    ctx.save();
+    if ('filter' in ctx && hueDeg !== 0) {
+      ctx.filter = `hue-rotate(${hueDeg}deg)`;
+    }
+    drawLongEditFallbackBackdrop(ctx, width, height, time, bass, glow, secondary);
+    ctx.restore();
+  }
+  ctx.restore();
+
+  // 2. Radial zoom-blur / chromatic screen echo on strong bass hits
+  if (lm.beatFlash && ls.echoStrength > 0.045 && bgImage) {
+    const echoAlpha = clamp(ls.echoStrength * 0.46, 0, 0.55);
+    const echoes = [
+      { scaleBoost: 0.085 + ls.echoStrength * 0.06, hueShift: 28, alpha: echoAlpha },
+      { scaleBoost: 0.17 + ls.echoStrength * 0.09, hueShift: -26, alpha: echoAlpha * 0.62 },
+    ];
+    for (let i = 0; i < echoes.length; i += 1) {
+      const e = echoes[i];
+      ctx.save();
+      ctx.globalCompositeOperation = 'screen';
+      ctx.globalAlpha = e.alpha;
+      ctx.translate(cx + panX * 0.6 + ls.shakeX * 1.35, cy + panY * 0.6 + ls.shakeY * 1.35);
+      ctx.rotate(tilt * 0.7 - ls.shakeRot * 0.8);
+      ctx.translate(-cx, -cy);
+      if ('filter' in ctx) {
+        ctx.filter = `hue-rotate(${(hueDeg + e.hueShift + 360) % 360}deg) saturate(145%) brightness(1.08)`;
+      }
+      drawCoverImage(ctx, bgImage, width, height, totalZoom + e.scaleBoost);
+      ctx.restore();
+    }
+  }
+
+  // 3. Moving glowing neon bokeh orbs
+  const orbDesired = Math.round(14 + (config.particleDensity / 100) * 26);
+  let activeOrbs = 0;
+  for (let i = 0; i < ls.orbs.length; i += 1) {
+    if (ls.orbs[i].active) activeOrbs += 1;
+  }
+  while (activeOrbs < orbDesired) {
+    spawnStardustParticle(ls.orbs, width, height, rng, true);
+    activeOrbs += 1;
+  }
+
+  ctx.save();
+  ctx.globalCompositeOperation = 'screen';
+  const speedMul = 1 + bass * 2.1;
+  for (let i = 0; i < ls.orbs.length; i += 1) {
+    const p = ls.orbs[i];
+    if (!p.active) continue;
+    p.life -= dt;
+    p.x += p.vx * speedMul * dt;
+    p.y += (p.vy * speedMul - height * 0.015 * (0.5 + bass)) * dt;
+    if (p.life <= 0 || p.x < -40 || p.x > width + 40 || p.y < -40 || p.y > height + 40) {
+      p.active = false;
+      continue;
+    }
+    const lifeA = Math.sin((p.life / p.maxLife) * Math.PI);
+    const orbR = Math.max(8, p.size * (5.2 + bass * 3.8 + treble * 1.4));
+    const col = mixRgb(glow, secondary, p.hueMix);
+    const grad = ctx.createRadialGradient(p.x, p.y, 0, p.x, p.y, orbR);
+    grad.addColorStop(0, rgba(col, lifeA * (0.28 + bass * 0.24)));
+    grad.addColorStop(0.55, rgba(col, lifeA * 0.09));
+    grad.addColorStop(1, 'rgba(0,0,0,0)');
+    ctx.fillStyle = grad;
+    ctx.beginPath();
+    ctx.arc(p.x, p.y, orbR, 0, TWO_PI);
+    ctx.fill();
+  }
+  ctx.restore();
+
+  // 4. Fast upward-flying spark streaks accelerating & brightening on bass
+  const sparkDensity = clamp(0.35 + (config.particleDensity / 100) * 0.65, 0.2, 1);
+  const maxSparks = Math.round(sparkDensity * 160);
+  ls.spawnAccum += dt * sparkDensity * (24 + bass * 64);
+  let activeSparks = 0;
+  for (let i = 0; i < ls.sparks.length; i += 1) {
+    if (ls.sparks[i].active) activeSparks += 1;
+  }
+  while (ls.spawnAccum >= 1 && activeSparks < maxSparks) {
+    spawnEmberParticle(ls.sparks, width, height, clamp(bass + 0.25, 0, 1), rng);
+    ls.spawnAccum -= 1;
+    activeSparks += 1;
+  }
+  ls.spawnAccum = Math.min(ls.spawnAccum, 6);
+
+  ctx.save();
+  ctx.globalCompositeOperation = 'lighter';
+  const streakMul = 1.15 + bass * 2.4;
+  for (let i = 0; i < ls.sparks.length; i += 1) {
+    const p = ls.sparks[i];
+    if (!p.active) continue;
+    p.life -= dt;
+    if (p.life <= 0 || p.y < -30) {
+      p.active = false;
+      continue;
+    }
+    const vx = p.vx + Math.sin(time * 2.8 + p.phase) * minDim * 0.04;
+    const vy = p.vy * streakMul * 1.45;
+    p.x += vx * dt;
+    p.y += vy * dt;
+    const t = p.life / p.maxLife;
+    const col = mixRgb(glow, { r: 255, g: 255, b: 255 }, clamp(0.25 + p.hueMix * 0.55 + bass * 0.25, 0, 1));
+    ctx.strokeStyle = rgba(col, t * clamp(0.55 + bass * 0.45, 0, 1));
+    ctx.lineWidth = Math.max(1.2, p.size * 0.58);
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.moveTo(p.x, p.y);
+    ctx.lineTo(p.x - vx * 0.055, p.y - vy * 0.055);
+    ctx.stroke();
+  }
+  ctx.restore();
+
+  // 5. Beat-drop flash overlay
+  if (lm.beatFlash && ls.flashAlpha > 0.015) {
+    ctx.save();
+    ctx.globalCompositeOperation = 'screen';
+    const flashGrad = ctx.createRadialGradient(cx, cy, 0, cx, cy, Math.hypot(width, height) * 0.65);
+    flashGrad.addColorStop(0, `rgba(255, 255, 255, ${clamp(ls.flashAlpha, 0, 0.72).toFixed(3)})`);
+    flashGrad.addColorStop(0.55, rgba(glow, ls.flashAlpha * 0.45));
+    flashGrad.addColorStop(1, 'rgba(0,0,0,0)');
+    ctx.fillStyle = flashGrad;
+    ctx.fillRect(0, 0, width, height);
+    ctx.restore();
+  }
+
+  // 6. Deep pulsing vignette around edges
+  drawVignette(ctx, width, height, clamp(0.54 + bass * 0.24, 0.5, 0.82), '#020308');
 }
 
 export const TEMPLATES: Record<TemplateId, TemplateDefinition> = {

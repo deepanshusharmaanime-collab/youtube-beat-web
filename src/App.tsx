@@ -9,9 +9,20 @@ import {
   saveActiveConfig,
   serializeConfigForExport,
 } from './lib/config';
+import {
+  cleanTrackNameFromFilename,
+  fetchSongArtwork,
+  type FetchedArtworkResult,
+} from './lib/artworkFetcher';
 import { AutomationLogs } from './tabs/AutomationLogs';
 import { VisualizerStudio } from './tabs/VisualizerStudio';
-import type { AppTab, ToastItem, ToastVariant, VisualizerConfig } from './types';
+import type {
+  AppTab,
+  PreviewMode,
+  ToastItem,
+  ToastVariant,
+  VisualizerConfig,
+} from './types';
 
 function copyWithFallback(text: string): boolean {
   try {
@@ -33,6 +44,10 @@ function copyWithFallback(text: string): boolean {
 
 export default function App() {
   const [activeTab, setActiveTab] = useState<AppTab>('studio');
+  const [previewMode, setPreviewMode] = useState<PreviewMode>('shorts');
+  const [longEditArtwork, setLongEditArtwork] = useState<FetchedArtworkResult | null>(null);
+  const [artworkLoading, setArtworkLoading] = useState(false);
+  const [artworkError, setArtworkError] = useState<string | null>(null);
   const [config, setConfig] = useState<VisualizerConfig>(DEFAULT_CONFIG);
   const [savedSnapshot, setSavedSnapshot] = useState<string>(() =>
     serializeConfigForExport(DEFAULT_CONFIG)
@@ -40,6 +55,8 @@ export default function App() {
   const [isSaving, setIsSaving] = useState(false);
   const [toasts, setToasts] = useState<ToastItem[]>([]);
   const toastTimersRef = useRef<Map<string, number>>(new Map());
+  const lastHandledTrackRef = useRef<string | null>(null);
+  const artworkRequestIdRef = useRef(0);
 
   const dismissToast = useCallback((id: string) => {
     const timer = toastTimersRef.current.get(id);
@@ -98,6 +115,82 @@ export default function App() {
   const handleConfigChange = useCallback((patch: Partial<VisualizerConfig>) => {
     setConfig((prev) => ({ ...prev, ...patch }));
   }, []);
+
+  const handleFindArtwork = useCallback(
+    async (rawQuery: string, switchToPreview = true) => {
+      const cleaned = rawQuery.trim();
+      if (!cleaned) {
+        return;
+      }
+      const reqId = artworkRequestIdRef.current + 1;
+      artworkRequestIdRef.current = reqId;
+      setArtworkLoading(true);
+      setArtworkError(null);
+
+      try {
+        const result = await fetchSongArtwork(cleaned);
+        if (artworkRequestIdRef.current !== reqId) {
+          return;
+        }
+        setLongEditArtwork(result);
+        if (switchToPreview) {
+          setPreviewMode('long-edit');
+        }
+        pushToast(
+          result.source === 'itunes'
+            ? `Loaded HD artwork for "${result.title ?? cleaned}".`
+            : `Generated 16:9 anime/phonk artwork for "${cleaned}".`,
+          'success'
+        );
+      } catch (err) {
+        if (artworkRequestIdRef.current !== reqId) {
+          return;
+        }
+        const msg = err instanceof Error ? err.message : 'Failed to load song artwork.';
+        setArtworkError(msg);
+        pushToast(msg, 'error');
+      } finally {
+        if (artworkRequestIdRef.current === reqId) {
+          setArtworkLoading(false);
+        }
+      }
+    },
+    [pushToast]
+  );
+
+  // Auto-switch to Long Edit (> 1m) and auto-fetch artwork when an uploaded track > 60s loads
+  useEffect(() => {
+    const { mode, duration, fileName } = audio.state;
+    if (mode !== 'file' || !fileName) {
+      if (mode === 'idle') {
+        lastHandledTrackRef.current = null;
+      }
+      return;
+    }
+    if (duration <= 0) {
+      return;
+    }
+    const trackKey = `${fileName}|${Math.round(duration)}`;
+    if (lastHandledTrackRef.current === trackKey) {
+      return;
+    }
+    lastHandledTrackRef.current = trackKey;
+
+    if (duration > 60 && config.longVideoMode.enabled) {
+      setPreviewMode('long-edit');
+      pushToast('Track > 1 min detected — switched to 16:9 Long-Edit Mode.', 'info');
+      if (config.longVideoMode.autoFetchArtwork) {
+        const cleanedQuery = cleanTrackNameFromFilename(fileName);
+        void handleFindArtwork(cleanedQuery, true);
+      }
+    }
+  }, [
+    audio.state,
+    config.longVideoMode.enabled,
+    config.longVideoMode.autoFetchArtwork,
+    handleFindArtwork,
+    pushToast,
+  ]);
 
   const currentSnapshot = useMemo(
     () => serializeConfigForExport(config),
@@ -247,8 +340,14 @@ export default function App() {
             config={config}
             audio={audio}
             active={activeTab === 'studio'}
+            previewMode={previewMode}
+            longEditArtwork={longEditArtwork}
+            artworkLoading={artworkLoading}
+            artworkError={artworkError}
             hasUnsavedChanges={hasUnsavedChanges}
             isSaving={isSaving}
+            onPreviewModeChange={setPreviewMode}
+            onFindArtwork={(query) => void handleFindArtwork(query, true)}
             onChange={handleConfigChange}
             onSave={() => void handleSave()}
             onCopyJson={() => void handleCopyJson()}

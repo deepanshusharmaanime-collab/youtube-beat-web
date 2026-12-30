@@ -19,10 +19,13 @@ import { isSupabaseConnected } from '../lib/supabase';
 import { TEMPLATE_LIST, TEMPLATES } from '../visualizer/templates';
 import { TemplateCard } from './TemplateCard';
 import { VizClonerCard } from './VizClonerCard';
+import { LongVideoCard } from './LongVideoCard';
+import type { FetchedArtworkResult } from '../lib/artworkFetcher';
 import type {
   AspectRatio,
   CustomVizBgTintStyle,
   CustomVizConfig,
+  LongVideoModeConfig,
   PrivacySetting,
   ToastVariant,
   VisualizerConfig,
@@ -46,6 +49,10 @@ interface ControlsSidebarProps {
   config: VisualizerConfig;
   hasUnsavedChanges: boolean;
   isSaving: boolean;
+  longEditArtwork: FetchedArtworkResult | null;
+  artworkLoading: boolean;
+  artworkError: string | null;
+  onFindArtwork: (query: string) => void;
   onChange: (patch: Partial<VisualizerConfig>) => void;
   onSave: () => void;
   onCopyJson: () => void;
@@ -85,6 +92,10 @@ export function ControlsSidebar({
   config,
   hasUnsavedChanges,
   isSaving,
+  longEditArtwork,
+  artworkLoading,
+  artworkError,
+  onFindArtwork,
   onChange,
   onSave,
   onCopyJson,
@@ -238,6 +249,23 @@ export function ControlsSidebar({
           onChange={onChange}
           onSave={onSave}
           onToast={onToast}
+        />
+
+        {/* 0.5. LONG VIDEO AUTO-MODE (> 1 MIN) */}
+        <LongVideoCard
+          settings={config.longVideoMode}
+          artwork={longEditArtwork}
+          artworkLoading={artworkLoading}
+          artworkError={artworkError}
+          onUpdate={(patch: Partial<LongVideoModeConfig>) =>
+            onChange({
+              longVideoMode: {
+                ...config.longVideoMode,
+                ...patch,
+              },
+            })
+          }
+          onFindArtwork={onFindArtwork}
         />
 
         {/* 1. TEMPLATE */}
