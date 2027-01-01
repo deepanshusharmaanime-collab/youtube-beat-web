@@ -1,20 +1,18 @@
 name: Daily AutoBeat YouTube Upload
 
 on:
-  schedule:
-    # Roz shaam 7:00 PM IST = 13:30 UTC
-    - cron: '25 15 * * *'
+  # Exact 7:00 PM IST cron-job.org se trigger hoga (double upload rokne ke liye GitHub schedule hataya gaya hai)
   workflow_dispatch:
     inputs:
       privacy:
-        description: 'YouTube Video Privacy (test ke liye unlisted best hai)'
-        required: true
-        default: 'unlisted'
+        description: 'YouTube Video Privacy'
+        required: false
+        default: 'public'
         type: choice
         options:
+          - public
           - unlisted
           - private
-          - public
 
 jobs:
   render-and-upload:
@@ -28,19 +26,20 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: '22'
+          node-version: 20
 
       - name: Install FFmpeg
+        run: command -v ffmpeg >/dev/null 2>&1 || (sudo apt-get update && sudo apt-get install -y ffmpeg)
+
+      - name: Install dependencies
         run: |
-          sudo apt-get update
-          sudo apt-get install -y ffmpeg
+          if [ -f automation/package.json ]; then
+            cd automation && npm install
+          else
+            npm install
+          fi
 
-      - name: Install automation dependencies
-        working-directory: automation
-        run: npm install
-
-      - name: Render visualizer & upload to YouTube
-        working-directory: automation
+      - name: Render & Upload Video to YouTube
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
@@ -49,5 +48,5 @@ jobs:
           GOOGLE_CLIENT_ID: ${{ secrets.GOOGLE_CLIENT_ID }}
           GOOGLE_CLIENT_SECRET: ${{ secrets.GOOGLE_CLIENT_SECRET }}
           GOOGLE_REFRESH_TOKEN: ${{ secrets.GOOGLE_REFRESH_TOKEN }}
-          YOUTUBE_PRIVACY: ${{ github.event.inputs.privacy || 'public' }}
-        run: node run.mjs
+          YOUTUBE_PRIVACY: public
+        run: node automation/run.mjs
