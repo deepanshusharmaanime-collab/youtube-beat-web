@@ -15,6 +15,9 @@ import type {
   TemplateId,
   UploadLog,
   VisualizerConfig,
+  VizPoolItem,
+  VizRotationConfig,
+  VizRotationMode,
 } from '../types';
 
 export const CONFIG_STORAGE_KEY = 'autobeat:config';
@@ -29,6 +32,14 @@ export const DEFAULT_LONG_VIDEO_MODE: LongVideoModeConfig = {
   shakeIntensity: 70,
   beatFlash: true,
   hueShiftDrops: true,
+};
+
+export const DEFAULT_VIZ_ROTATION: VizRotationConfig = {
+  enabled: true,
+  mode: 'sequential',
+  lastIndex: -1,
+  lastUsedId: null,
+  lastUsedName: null,
 };
 
 export const DEFAULT_CONFIG: VisualizerConfig = {
@@ -51,6 +62,8 @@ export const DEFAULT_CONFIG: VisualizerConfig = {
   scheduleLabel: '7:00 PM IST',
   customViz: null,
   longVideoMode: { ...DEFAULT_LONG_VIDEO_MODE },
+  vizPool: [],
+  vizRotation: { ...DEFAULT_VIZ_ROTATION },
 };
 
 const VALID_TEMPLATES: readonly TemplateId[] = [
@@ -82,6 +95,7 @@ const VALID_BG_TINT_STYLES: readonly CustomVizBgTintStyle[] = [
   'grayscale-tint',
   'none',
 ];
+const VALID_ROTATION_MODES: readonly VizRotationMode[] = ['sequential', 'random'];
 const HEX_COLOR_RE = /^#[0-9a-fA-F]{6}$/;
 
 function clampNumber(value: unknown, min: number, max: number, fallback: number): number {
@@ -258,6 +272,90 @@ function normalizeLongVideoMode(input: unknown): LongVideoModeConfig {
   };
 }
 
+function normalizeVizPool(input: unknown): VizPoolItem[] {
+  if (!Array.isArray(input)) {
+    return [];
+  }
+  const items: VizPoolItem[] = [];
+  const seenIds = new Set<string>();
+
+  for (let i = 0; i < input.length; i += 1) {
+    const raw = input[i];
+    if (typeof raw !== 'object' || raw === null) {
+      continue;
+    }
+    const rec = raw as Record<string, unknown>;
+    const glowColor = sanitizeHexColor(rec.glowColor, DEFAULT_CONFIG.glowColor);
+    const primaryColor = sanitizeHexColor(rec.primaryColor, glowColor);
+    const secondaryColor = sanitizeHexColor(rec.secondaryColor, '#1e293b');
+    const customViz = normalizeCustomViz(rec.customViz, glowColor);
+    if (!customViz) {
+      continue;
+    }
+
+    const rawId =
+      typeof rec.id === 'string' && rec.id.trim().length > 0
+        ? rec.id.trim().slice(0, 80)
+        : `viz_${Date.now()}_${i}`;
+    const id = seenIds.has(rawId) ? `${rawId}_${i}` : rawId;
+    seenIds.add(id);
+
+    const name =
+      typeof rec.name === 'string' && rec.name.trim().length > 0
+        ? rec.name.trim().slice(0, 60)
+        : customViz.templateName;
+
+    const createdAt =
+      typeof rec.createdAt === 'string' && !Number.isNaN(new Date(rec.createdAt).getTime())
+        ? rec.createdAt
+        : new Date().toISOString();
+
+    items.push({
+      id,
+      name,
+      enabled: typeof rec.enabled === 'boolean' ? rec.enabled : true,
+      createdAt,
+      backgroundUrl: sanitizeAssetUrl(rec.backgroundUrl),
+      logoUrl: sanitizeAssetUrl(rec.logoUrl),
+      primaryColor,
+      secondaryColor,
+      glowColor,
+      customViz,
+    });
+  }
+
+  return items;
+}
+
+function normalizeVizRotation(input: unknown): VizRotationConfig {
+  if (typeof input !== 'object' || input === null) {
+    return { ...DEFAULT_VIZ_ROTATION };
+  }
+  const rec = input as Record<string, unknown>;
+  const mode: VizRotationMode =
+    typeof rec.mode === 'string' && VALID_ROTATION_MODES.includes(rec.mode as VizRotationMode)
+      ? (rec.mode as VizRotationMode)
+      : DEFAULT_VIZ_ROTATION.mode;
+
+  return {
+    enabled:
+      typeof rec.enabled === 'boolean' ? rec.enabled : DEFAULT_VIZ_ROTATION.enabled,
+    mode,
+    lastIndex:
+      typeof rec.lastIndex === 'number' && Number.isFinite(rec.lastIndex)
+        ? Math.max(-1, Math.floor(rec.lastIndex))
+        : DEFAULT_VIZ_ROTATION.lastIndex,
+    lastUsedId:
+      typeof rec.lastUsedId === 'string' && rec.lastUsedId.trim().length > 0
+        ? rec.lastUsedId.trim()
+        : null,
+    lastUsedName:
+      typeof rec.lastUsedName === 'string' && rec.lastUsedName.trim().length > 0
+        ? rec.lastUsedName.trim()
+        : null,
+  };
+}
+
 export function normalizeConfig(input: unknown): VisualizerConfig {
   if (typeof input !== 'object' || input === null) {
     return { ...DEFAULT_CONFIG };
@@ -304,6 +402,8 @@ export function normalizeConfig(input: unknown): VisualizerConfig {
 
   const customViz = normalizeCustomViz(record.customViz, glowColor);
   const longVideoMode = normalizeLongVideoMode(record.longVideoMode);
+  const vizPool = normalizeVizPool(record.vizPool);
+  const vizRotation = normalizeVizRotation(record.vizRotation);
 
   return {
     templateId: templateId === 'custom-viz' && !customViz ? 'phonk' : templateId,
@@ -325,6 +425,8 @@ export function normalizeConfig(input: unknown): VisualizerConfig {
     scheduleLabel: DEFAULT_CONFIG.scheduleLabel,
     customViz,
     longVideoMode,
+    vizPool,
+    vizRotation,
   };
 }
 
@@ -335,6 +437,19 @@ export function stripBlobUrlsForPersistence(config: VisualizerConfig): Visualize
         url: ov.url?.startsWith('blob:') ? null : ov.url,
       }))
     : null;
+
+  const cleanPool: VizPoolItem[] = config.vizPool.map((item) => ({
+    ...item,
+    backgroundUrl: item.backgroundUrl?.startsWith('blob:') ? null : item.backgroundUrl,
+    logoUrl: item.logoUrl?.startsWith('blob:') ? null : item.logoUrl,
+    customViz: {
+      ...item.customViz,
+      overlays: item.customViz.overlays.map((ov) => ({
+        ...ov,
+        url: ov.url?.startsWith('blob:') ? null : ov.url,
+      })),
+    },
+  }));
 
   return {
     ...config,
@@ -347,6 +462,7 @@ export function stripBlobUrlsForPersistence(config: VisualizerConfig): Visualize
           overlays: cleanOverlays ?? [],
         }
       : null,
+    vizPool: cleanPool,
   };
 }
 
@@ -356,6 +472,14 @@ function hasAnyBlobUrl(config: VisualizerConfig): boolean {
   }
   if (config.customViz?.overlays.some((ov) => ov.url?.startsWith('blob:'))) {
     return true;
+  }
+  for (const item of config.vizPool) {
+    if (item.backgroundUrl?.startsWith('blob:') || item.logoUrl?.startsWith('blob:')) {
+      return true;
+    }
+    if (item.customViz.overlays.some((ov) => ov.url?.startsWith('blob:'))) {
+      return true;
+    }
   }
   return false;
 }
@@ -382,6 +506,8 @@ export function serializeConfigForExport(config: VisualizerConfig): string {
     scheduleLabel: clean.scheduleLabel,
     customViz: clean.customViz,
     longVideoMode: clean.longVideoMode,
+    vizPool: clean.vizPool,
+    vizRotation: clean.vizRotation,
   };
   return JSON.stringify(payload, null, 2);
 }
@@ -572,6 +698,56 @@ export async function uploadVizBlobToSupabase(
   const ext = hasExt ? '' : extensionForMime(blob.type);
   const safeName = sanitizeFilename(originalFilename) + ext;
   const path = `viz-imports/${importTimestamp}/${safeName}`;
+
+  try {
+    const { error: uploadError } = await supabase.storage
+      .from(STORAGE_BUCKET)
+      .upload(path, blob, {
+        cacheControl: '3600',
+        upsert: true,
+        contentType: blob.type || 'image/png',
+      });
+
+    if (uploadError) {
+      return {
+        url: null,
+        uploadedToSupabase: false,
+        error: uploadError.message,
+      };
+    }
+
+    const { data } = supabase.storage.from(STORAGE_BUCKET).getPublicUrl(path);
+    return {
+      url: data.publicUrl,
+      uploadedToSupabase: true,
+    };
+  } catch (err) {
+    return {
+      url: null,
+      uploadedToSupabase: false,
+      error: err instanceof Error ? err.message : 'Upload failed',
+    };
+  }
+}
+
+/**
+ * Upload an extracted .viz pool asset into an isolated per-template folder
+ * (`viz-pool/<poolId>/<slotName>.<ext>`) so batch uploads never collide or overwrite.
+ */
+export async function uploadVizPoolAssetToSupabase(
+  blob: Blob,
+  poolId: string,
+  slotName: string
+): Promise<UploadAssetResult> {
+  if (!isSupabaseConnected || !supabase) {
+    return { url: null, uploadedToSupabase: false };
+  }
+
+  const ext = extensionForMime(blob.type);
+  const resolvedExt = ext === '.bin' ? '.png' : ext;
+  const safePoolId = sanitizeFilename(poolId);
+  const safeSlot = sanitizeFilename(slotName).replace(/\.[a-z0-9]+$/i, '');
+  const path = `viz-pool/${safePoolId}/${safeSlot}${resolvedExt}`;
 
   try {
     const { error: uploadError } = await supabase.storage

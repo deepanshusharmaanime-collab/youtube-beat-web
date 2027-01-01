@@ -29,6 +29,8 @@ import type {
   PrivacySetting,
   ToastVariant,
   VisualizerConfig,
+  VizPoolItem,
+  VizRotationConfig,
 } from '../types';
 
 const COLOR_PRESETS: readonly { label: string; hex: string }[] = [
@@ -55,6 +57,13 @@ interface ControlsSidebarProps {
   onFindArtwork: (query: string) => void;
   onChange: (patch: Partial<VisualizerConfig>) => void;
   onSave: () => void;
+  onAddPoolItemAndPersist: (item: VizPoolItem) => Promise<void>;
+  onUpdatePoolAndPersist: (
+    nextPool: VizPoolItem[],
+    nextRotation?: VizRotationConfig
+  ) => Promise<void>;
+  onUpdateRotation: (patch: Partial<VizRotationConfig>) => void;
+  onPreviewPoolItem: (item: VizPoolItem) => void;
   onCopyJson: () => void;
   onToast: (message: string, variant: ToastVariant) => void;
 }
@@ -98,6 +107,10 @@ export function ControlsSidebar({
   onFindArtwork,
   onChange,
   onSave,
+  onAddPoolItemAndPersist,
+  onUpdatePoolAndPersist,
+  onUpdateRotation,
+  onPreviewPoolItem,
   onCopyJson,
   onToast,
 }: ControlsSidebarProps) {
@@ -248,6 +261,10 @@ export function ControlsSidebar({
           isSaving={isSaving}
           onChange={onChange}
           onSave={onSave}
+          onAddPoolItemAndPersist={onAddPoolItemAndPersist}
+          onUpdatePoolAndPersist={onUpdatePoolAndPersist}
+          onUpdateRotation={onUpdateRotation}
+          onPreviewPoolItem={onPreviewPoolItem}
           onToast={onToast}
         />
 

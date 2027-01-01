@@ -4,6 +4,7 @@ import {
   Eye,
   EyeOff,
   FileArchive,
+  FolderPlus,
   Image as ImageIcon,
   KeyRound,
   Loader2,
@@ -16,22 +17,27 @@ import {
   MAX_LOCAL_DATA_URL_BYTES,
   readFileAsDataUrl,
   uploadVizBlobToSupabase,
+  uploadVizPoolAssetToSupabase,
 } from '../lib/config';
 import { isSupabaseConnected } from '../lib/supabase';
 import {
   analyzeVizWithGemini,
+  cleanVizTemplateName,
   getEnvGeminiApiKey,
   loadGeminiApiKey,
   revokeExtractedImageUrls,
   saveGeminiApiKey,
   unpackVizArchive,
 } from '../lib/vizImporter';
+import { VizPoolPanel } from './VizPoolPanel';
 import type {
   CustomVizOverlay,
   ExtractedVizArchive,
   ExtractedVizImage,
   ToastVariant,
   VisualizerConfig,
+  VizPoolItem,
+  VizRotationConfig,
 } from '../types';
 
 type ClonerStep =
@@ -66,6 +72,13 @@ interface VizClonerCardProps {
   isSaving: boolean;
   onChange: (patch: Partial<VisualizerConfig>) => void;
   onSave: () => void;
+  onAddPoolItemAndPersist: (item: VizPoolItem) => Promise<void>;
+  onUpdatePoolAndPersist: (
+    nextPool: VizPoolItem[],
+    nextRotation?: VizRotationConfig
+  ) => Promise<void>;
+  onUpdateRotation: (patch: Partial<VizRotationConfig>) => void;
+  onPreviewPoolItem: (item: VizPoolItem) => void;
   onToast: (message: string, variant: ToastVariant) => void;
 }
 
@@ -74,6 +87,10 @@ export function VizClonerCard({
   isSaving,
   onChange,
   onSave,
+  onAddPoolItemAndPersist,
+  onUpdatePoolAndPersist,
+  onUpdateRotation,
+  onPreviewPoolItem,
   onToast,
 }: VizClonerCardProps) {
   const envKey = getEnvGeminiApiKey();
@@ -89,6 +106,7 @@ export function VizClonerCard({
   const [step, setStep] = useState<ClonerStep>('idle');
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [isRunning, setIsRunning] = useState(false);
+  const [isSavingToPool, setIsSavingToPool] = useState(false);
 
   const [extracted, setExtracted] = useState<ExtractedVizArchive | null>(null);
   const [uploadedUrls, setUploadedUrls] = useState<Record<string, string>>({});
@@ -401,6 +419,95 @@ export function VizClonerCard({
         overlays: nextOverlays,
       },
     });
+  };
+
+  const handleSaveSingleToPool = async () => {
+    if (!config.customViz || isSavingToPool) {
+      return;
+    }
+    setIsSavingToPool(true);
+    try {
+      const poolId = `viz_${Date.now()}_${config.vizPool.length}`;
+      const resolveForPool = async (
+        currentUrl: string | null,
+        filename: string | undefined,
+        slotName: string
+      ): Promise<string | null> => {
+        if (!currentUrl) {
+          return null;
+        }
+        // Reuse already-uploaded HTTPS URLs; isolate local/blob assets under viz-pool/<poolId>/
+        if (/^https?:\/\//i.test(currentUrl)) {
+          return currentUrl;
+        }
+        const localImg = filename
+          ? extracted?.images.find((im) => im.filename === filename)
+          : undefined;
+        if (localImg && isSupabaseConnected) {
+          const uploaded = await uploadVizPoolAssetToSupabase(
+            localImg.blob,
+            poolId,
+            slotName
+          );
+          if (uploaded.uploadedToSupabase && uploaded.url) {
+            return uploaded.url;
+          }
+        }
+        if (currentUrl.startsWith('data:')) {
+          return currentUrl;
+        }
+        if (localImg && localImg.sizeBytes <= MAX_LOCAL_DATA_URL_BYTES) {
+          try {
+            return await readFileAsDataUrl(localImg.blob);
+          } catch {
+            return null;
+          }
+        }
+        return null;
+      };
+
+      const bgFile = Object.entries(roleMap).find(([, r]) => r === 'background')?.[0];
+      const logoFile = Object.entries(roleMap).find(([, r]) => r === 'logo')?.[0];
+
+      const backgroundUrl = await resolveForPool(config.backgroundUrl, bgFile, 'bg');
+      const logoUrl = await resolveForPool(config.logoUrl, logoFile, 'logo');
+
+      const nextOverlays: CustomVizOverlay[] = [];
+      for (let idx = 0; idx < config.customViz.overlays.length; idx += 1) {
+        const ov = config.customViz.overlays[idx];
+        const ovUrl = await resolveForPool(ov.url, ov.filename, `overlay_${idx}`);
+        nextOverlays.push({ ...ov, url: ovUrl });
+      }
+
+      const derivedName = vizFile
+        ? cleanVizTemplateName(vizFile.name)
+        : cleanVizTemplateName(config.customViz.templateName);
+
+      const newItem: VizPoolItem = {
+        id: poolId,
+        name: derivedName,
+        enabled: true,
+        createdAt: new Date().toISOString(),
+        backgroundUrl,
+        logoUrl,
+        primaryColor: config.primaryColor,
+        secondaryColor: config.secondaryColor,
+        glowColor: config.customViz.waveOuterGlowColor || config.glowColor,
+        customViz: {
+          ...config.customViz,
+          templateName: derivedName,
+          overlays: nextOverlays,
+        },
+      };
+
+      await onAddPoolItemAndPersist(newItem);
+      onToast(`Saved "${derivedName}" to Shorts .viz pool.`, 'success');
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Failed to save template to pool.';
+      onToast(msg, 'error');
+    } finally {
+      setIsSavingToPool(false);
+    }
   };
 
   const activeStepIdx = STEP_ORDER[step];
@@ -716,22 +823,50 @@ export function VizClonerCard({
         </div>
       )}
 
-      {/* Save Cloned Template for 7 PM Auto-Upload */}
+      {/* Save Cloned Template Actions */}
       {config.customViz && (
-        <button
-          type="button"
-          onClick={onSave}
-          disabled={isSaving}
-          className="btn-secondary-glass mt-3 flex w-full items-center justify-center gap-2 rounded-xl px-3 py-2 text-[11px] font-medium text-[#d8b4fe] border-[#a855f7]/35 hover:border-[#a855f7]/60 hover:text-white disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#00f0ff]"
-        >
-          {isSaving ? (
-            <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
-          ) : (
-            <Save className="h-3.5 w-3.5" aria-hidden="true" />
-          )}
-          <span>Save Cloned Template for 7 PM Auto-Upload</span>
-        </button>
+        <div className="mt-3 flex flex-col gap-2">
+          <button
+            type="button"
+            onClick={() => void handleSaveSingleToPool()}
+            disabled={isSavingToPool}
+            className="btn-secondary-glass flex w-full items-center justify-center gap-2 rounded-xl border-[#00f0ff]/40 px-3 py-2 text-[11px] font-medium text-[#00f0ff] hover:border-[#00f0ff]/75 hover:text-white disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#00f0ff]"
+          >
+            {isSavingToPool ? (
+              <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+            ) : (
+              <FolderPlus className="h-3.5 w-3.5" aria-hidden="true" />
+            )}
+            <span>{isSavingToPool ? 'Saving to Pool…' : 'Save to Pool'}</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={onSave}
+            disabled={isSaving}
+            className="btn-secondary-glass flex w-full items-center justify-center gap-2 rounded-xl border-[#a855f7]/35 px-3 py-2 text-[11px] font-medium text-[#d8b4fe] hover:border-[#a855f7]/60 hover:text-white disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#00f0ff]"
+          >
+            {isSaving ? (
+              <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+            ) : (
+              <Save className="h-3.5 w-3.5" aria-hidden="true" />
+            )}
+            <span>Save Cloned Template for 7 PM Auto-Upload</span>
+          </button>
+        </div>
       )}
+
+      {/* Mega Batch Uploader + Saved Shorts .viz Pool Manager */}
+      <VizPoolPanel
+        vizPool={config.vizPool}
+        vizRotation={config.vizRotation}
+        geminiApiKey={(envKey || apiKey).trim()}
+        onAddPoolItemAndPersist={onAddPoolItemAndPersist}
+        onUpdatePoolAndPersist={onUpdatePoolAndPersist}
+        onUpdateRotation={onUpdateRotation}
+        onPreviewPoolItem={onPreviewPoolItem}
+        onToast={onToast}
+      />
     </div>
   );
 }

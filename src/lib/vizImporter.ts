@@ -783,3 +783,48 @@ export async function analyzeVizWithGemini(
 
   return sanitizeVizAnalysis(parsed, archive);
 }
+
+/**
+ * Derive a clean human-readable template name from a `.viz` / `.zip` filename.
+ * Strips extension, duplicate counters like `(1)`, and normalizes underscores/dashes.
+ */
+export function cleanVizTemplateName(fileName: string): string {
+  const withoutExt = fileName.replace(/\.(viz|zip)$/i, '');
+  const withoutCounters = withoutExt.replace(/\s*\(\d+\)\s*$/g, '').replace(/\s+\[\d+\]\s*$/g, '');
+  const spaced = withoutCounters.replace(/[_]+/g, ' ').replace(/\s{2,}/g, ' ').trim();
+  if (!spaced) {
+    return 'Cloned Viz';
+  }
+  return spaced.slice(0, 60);
+}
+
+function delayMs(ms: number): Promise<void> {
+  return new Promise((resolve) => {
+    window.setTimeout(resolve, ms);
+  });
+}
+
+/**
+ * Retry a failed Gemini analysis call once after a short backoff so a transient
+ * rate limit (429) or hiccup never drops a template unnecessarily during batch runs.
+ */
+export async function analyzeVizWithRetry(
+  archive: ExtractedVizArchive,
+  apiKey: string,
+  referenceScreenshot?: File | null,
+  retries = 1,
+  retryDelayMs = 2000
+): Promise<VizAnalysisResult> {
+  let lastError: unknown;
+  for (let attempt = 0; attempt <= retries; attempt += 1) {
+    try {
+      return await analyzeVizWithGemini(archive, apiKey, referenceScreenshot);
+    } catch (err) {
+      lastError = err;
+      if (attempt < retries) {
+        await delayMs(retryDelayMs);
+      }
+    }
+  }
+  throw lastError instanceof Error ? lastError : new Error('Gemini analysis failed');
+}

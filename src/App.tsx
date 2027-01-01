@@ -22,6 +22,8 @@ import type {
   ToastItem,
   ToastVariant,
   VisualizerConfig,
+  VizPoolItem,
+  VizRotationConfig,
 } from './types';
 
 function copyWithFallback(text: string): boolean {
@@ -57,6 +59,8 @@ export default function App() {
   const toastTimersRef = useRef<Map<string, number>>(new Map());
   const lastHandledTrackRef = useRef<string | null>(null);
   const artworkRequestIdRef = useRef(0);
+  const configRef = useRef<VisualizerConfig>(config);
+  configRef.current = config;
 
   const dismissToast = useCallback((id: string) => {
     const timer = toastTimersRef.current.get(id);
@@ -113,8 +117,89 @@ export default function App() {
   });
 
   const handleConfigChange = useCallback((patch: Partial<VisualizerConfig>) => {
-    setConfig((prev) => ({ ...prev, ...patch }));
+    setConfig((prev) => {
+      const next = { ...prev, ...patch };
+      configRef.current = next;
+      return next;
+    });
   }, []);
+
+  const persistSnapshotConfig = useCallback(
+    async (nextConfig: VisualizerConfig) => {
+      const result = await saveActiveConfig(nextConfig);
+      if (result.ok) {
+        setSavedSnapshot(serializeConfigForExport(nextConfig));
+      } else {
+        pushToast(result.message, 'error');
+      }
+    },
+    [pushToast]
+  );
+
+  const handleAddPoolItemAndPersist = useCallback(
+    async (item: VizPoolItem) => {
+      const latest = configRef.current;
+      const nextConfig: VisualizerConfig = {
+        ...latest,
+        vizPool: [...latest.vizPool, item],
+      };
+      configRef.current = nextConfig;
+      setConfig(nextConfig);
+      await persistSnapshotConfig(nextConfig);
+    },
+    [persistSnapshotConfig]
+  );
+
+  const handleUpdatePoolAndPersist = useCallback(
+    async (nextPool: VizPoolItem[], nextRotation?: VizRotationConfig) => {
+      const latest = configRef.current;
+      const nextConfig: VisualizerConfig = {
+        ...latest,
+        vizPool: nextPool,
+        vizRotation: nextRotation ?? latest.vizRotation,
+      };
+      configRef.current = nextConfig;
+      setConfig(nextConfig);
+      await persistSnapshotConfig(nextConfig);
+    },
+    [persistSnapshotConfig]
+  );
+
+  const handleUpdateRotation = useCallback(
+    (patch: Partial<VizRotationConfig>) => {
+      const latest = configRef.current;
+      const nextConfig: VisualizerConfig = {
+        ...latest,
+        vizRotation: {
+          ...latest.vizRotation,
+          ...patch,
+        },
+      };
+      configRef.current = nextConfig;
+      setConfig(nextConfig);
+      void persistSnapshotConfig(nextConfig);
+    },
+    [persistSnapshotConfig]
+  );
+
+  const handlePreviewPoolItem = useCallback(
+    (item: VizPoolItem) => {
+      handleConfigChange({
+        templateId: 'custom-viz',
+        primaryColor: item.primaryColor,
+        secondaryColor: item.secondaryColor,
+        glowColor: item.glowColor,
+        backgroundUrl: item.backgroundUrl,
+        logoUrl: item.logoUrl,
+        shakeIntensity: item.customViz.effects.bassShake,
+        particleDensity: item.customViz.effects.particleDensity,
+        customViz: item.customViz,
+      });
+      setPreviewMode('shorts');
+      pushToast(`Previewing "${item.name}" in Shorts canvas.`, 'info');
+    },
+    [handleConfigChange, pushToast]
+  );
 
   const handleFindArtwork = useCallback(
     async (rawQuery: string, switchToPreview = true) => {
@@ -350,6 +435,10 @@ export default function App() {
             onFindArtwork={(query) => void handleFindArtwork(query, true)}
             onChange={handleConfigChange}
             onSave={() => void handleSave()}
+            onAddPoolItemAndPersist={handleAddPoolItemAndPersist}
+            onUpdatePoolAndPersist={handleUpdatePoolAndPersist}
+            onUpdateRotation={handleUpdateRotation}
+            onPreviewPoolItem={handlePreviewPoolItem}
             onCopyJson={() => void handleCopyJson()}
             onToast={pushToast}
           />

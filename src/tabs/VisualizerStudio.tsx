@@ -4,7 +4,14 @@ import { ControlsSidebar } from '../components/ControlsSidebar';
 import { VisualizerCanvas } from '../visualizer/VisualizerCanvas';
 import type { AudioEngineControls } from '../audio/useAudioEngine';
 import type { FetchedArtworkResult } from '../lib/artworkFetcher';
-import type { AspectRatio, PreviewMode, ToastVariant, VisualizerConfig } from '../types';
+import type {
+  AspectRatio,
+  PreviewMode,
+  ToastVariant,
+  VisualizerConfig,
+  VizPoolItem,
+  VizRotationConfig,
+} from '../types';
 
 interface VisualizerStudioProps {
   config: VisualizerConfig;
@@ -20,6 +27,13 @@ interface VisualizerStudioProps {
   onFindArtwork: (query: string) => void;
   onChange: (patch: Partial<VisualizerConfig>) => void;
   onSave: () => void;
+  onAddPoolItemAndPersist: (item: VizPoolItem) => Promise<void>;
+  onUpdatePoolAndPersist: (
+    nextPool: VizPoolItem[],
+    nextRotation?: VizRotationConfig
+  ) => Promise<void>;
+  onUpdateRotation: (patch: Partial<VizRotationConfig>) => void;
+  onPreviewPoolItem: (item: VizPoolItem) => void;
   onCopyJson: () => void;
   onToast: (message: string, variant: ToastVariant) => void;
 }
@@ -38,6 +52,10 @@ export function VisualizerStudio({
   onFindArtwork,
   onChange,
   onSave,
+  onAddPoolItemAndPersist,
+  onUpdatePoolAndPersist,
+  onUpdateRotation,
+  onPreviewPoolItem,
   onCopyJson,
   onToast,
 }: VisualizerStudioProps) {
@@ -150,6 +168,10 @@ export function VisualizerStudio({
         onFindArtwork={onFindArtwork}
         onChange={onChange}
         onSave={onSave}
+        onAddPoolItemAndPersist={onAddPoolItemAndPersist}
+        onUpdatePoolAndPersist={onUpdatePoolAndPersist}
+        onUpdateRotation={onUpdateRotation}
+        onPreviewPoolItem={onPreviewPoolItem}
         onCopyJson={onCopyJson}
         onToast={onToast}
       />

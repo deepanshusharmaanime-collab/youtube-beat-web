@@ -141,6 +141,29 @@ export interface ExtractedVizArchive {
   images: ExtractedVizImage[];
 }
 
+export type VizRotationMode = 'sequential' | 'random';
+
+export interface VizPoolItem {
+  id: string;
+  name: string;
+  enabled: boolean;
+  createdAt: string;
+  backgroundUrl: string | null;
+  logoUrl: string | null;
+  primaryColor: string;
+  secondaryColor: string;
+  glowColor: string;
+  customViz: CustomVizConfig;
+}
+
+export interface VizRotationConfig {
+  enabled: boolean;
+  mode: VizRotationMode;
+  lastIndex: number;
+  lastUsedId: string | null;
+  lastUsedName: string | null;
+}
+
 export interface VisualizerConfig {
   templateId: TemplateId;
   primaryColor: string;
@@ -161,6 +184,8 @@ export interface VisualizerConfig {
   scheduleLabel: string;
   customViz: CustomVizConfig | null;
   longVideoMode: LongVideoModeConfig;
+  vizPool: VizPoolItem[];
+  vizRotation: VizRotationConfig;
 }
 
 export interface UploadLog {
