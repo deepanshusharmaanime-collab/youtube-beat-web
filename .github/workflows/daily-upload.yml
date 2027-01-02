@@ -1,7 +1,7 @@
 name: Daily AutoBeat YouTube Upload
 
 on:
-  # Exact 7:00 PM IST cron-job.org se trigger hoga (double upload rokne ke liye GitHub schedule hataya gaya hai)
+  # Exact 7:00 PM IST cron-job.org se trigger hoga
   workflow_dispatch:
     inputs:
       privacy:
@@ -26,7 +26,7 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version: 22
 
       - name: Install FFmpeg
         run: command -v ffmpeg >/dev/null 2>&1 || (sudo apt-get update && sudo apt-get install -y ffmpeg)
