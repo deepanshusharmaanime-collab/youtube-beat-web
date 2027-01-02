@@ -14,6 +14,7 @@ const {
   GOOGLE_CLIENT_SECRET,
   GOOGLE_REFRESH_TOKEN,
   YOUTUBE_COOKIES = '',
+  UPLOAD_MODE = 'long',
   YOUTUBE_PRIVACY = 'public',
 } = process.env;
 
@@ -294,30 +295,40 @@ function extractYoutubeIds(text) {
   return ids;
 }
 
-async function getUploadedYoutubeIds() {
+async function getUploadedYoutubeIds(slotMode) {
   const { data } = await supabase
     .from('uploads_log')
     .select('track_name')
     .eq('status', 'uploaded');
   const used = new Set();
   for (const row of data || []) {
-    const m = String(row.track_name || '').match(/\[([A-Za-z0-9_-]{11})\]/);
-    if (m) used.add(m[1]);
+    const m = String(row.track_name || '').match(/\[([A-Za-z0-9_-]{11})(?::(short|long))?\]/);
+    if (m) {
+      const [, id, tag] = m;
+      if (!tag || tag === slotMode) {
+        used.add(id);
+      }
+    }
   }
   return used;
 }
 
-async function getNextYoutubeLinkFromDrive() {
+async function getNextYoutubeLinkFromDrive(slotMode) {
   const res = await drive.files.list({
     q: `'${DRIVE_QUEUE_FOLDER_ID}' in parents and trashed = false and (mimeType = 'application/vnd.google-apps.document' or mimeType = 'text/plain' or name contains '.txt')`,
     orderBy: 'createdTime asc',
-    pageSize: 20,
+    pageSize: 30,
     fields: 'files(id, name, mimeType)',
   });
-  const files = res.data.files || [];
+  const allFiles = res.data.files || [];
+  const files =
+    slotMode === 'short'
+      ? allFiles.filter((f) => /short/i.test(f.name))
+      : allFiles.filter((f) => !/short/i.test(f.name));
+
   if (files.length === 0) return null;
 
-  const usedIds = await getUploadedYoutubeIds();
+  const usedIds = await getUploadedYoutubeIds(slotMode);
   for (const file of files) {
     try {
       const content = await readDriveTextFile(file);
@@ -328,7 +339,7 @@ async function getNextYoutubeLinkFromDrive() {
           ytId: nextId,
           ytUrl: `https://www.youtube.com/watch?v=${nextId}`,
           sourceFile: file,
-          isSingleLinkFile: ids.length === 1 && !/link|queue|list/i.test(file.name),
+          isSingleLinkFile: ids.length === 1 && !/link|queue|list|short|long/i.test(file.name),
         };
       }
     } catch (e) {
@@ -338,10 +349,10 @@ async function getNextYoutubeLinkFromDrive() {
   return null;
 }
 
-function downloadYoutubeAudioAsMp3(ytUrl, ytId) {
-  const outTemplate = path.join(TMP_DIR, `yt_${ytId}.%(ext)s`);
-  const mp3Path = path.join(TMP_DIR, `yt_${ytId}.mp3`);
-  const infoPath = path.join(TMP_DIR, `yt_${ytId}.info.json`);
+function downloadYoutubeAudioAsMp3(ytUrl, ytId, slotMode) {
+  const outTemplate = path.join(TMP_DIR, `yt_${slotMode}_${ytId}.%(ext)s`);
+  const mp3Path = path.join(TMP_DIR, `yt_${slotMode}_${ytId}.mp3`);
+  const infoPath = path.join(TMP_DIR, `yt_${slotMode}_${ytId}.info.json`);
   const cookiesPath = path.join(TMP_DIR, 'cookies.txt');
 
   const baseArgs = [
@@ -370,7 +381,7 @@ function downloadYoutubeAudioAsMp3(ytUrl, ytId) {
     console.log('Using YOUTUBE_COOKIES secret for yt-dlp.');
   }
 
-  console.log(`Downloading YouTube audio as MP3: ${ytUrl}`);
+  console.log(`[${slotMode.toUpperCase()}] Downloading YouTube audio as MP3: ${ytUrl}`);
   try {
     execFileSync('yt-dlp', [...baseArgs, ytUrl], { stdio: 'inherit' });
   } catch {
@@ -418,34 +429,28 @@ async function downloadDriveFile(fileId, destPath) {
   });
 }
 
-function processAudio(inputPath, outputPath, cfg) {
-  if (!cfg.bassBoost) {
-    fs.copyFileSync(inputPath, outputPath);
-    return;
+function processAudio(inputPath, outputPath, cfg, maxSeconds = 0) {
+  const args = ['-y', '-i', inputPath, '-vn'];
+  if (maxSeconds > 0) {
+    args.push('-t', String(maxSeconds));
   }
-  const gain = Math.max(0, Math.min(14, cfg.bassGainDb || 7));
-  console.log(`Applying Phonk Bass Boost (+${gain} dB)...`);
-  try {
-    execFileSync(
-      'ffmpeg',
-      [
-        '-y',
-        '-i',
-        inputPath,
-        '-vn',
-        '-af',
-        `bass=g=${gain}:f=100,alimiter=limit=0.95`,
-        '-ar',
-        '44100',
-        '-ac',
-        '2',
-        outputPath,
-      ],
-      { stdio: 'pipe' }
+  if (cfg.bassBoost) {
+    const gain = Math.max(0, Math.min(14, cfg.bassGainDb || 7));
+    console.log(
+      `Applying Phonk Bass Boost (+${gain} dB)${maxSeconds > 0 ? ` | Max ${maxSeconds}s` : ''}...`
     );
+    args.push('-af', `bass=g=${gain}:f=100,alimiter=limit=0.95`);
+  }
+  args.push('-ar', '44100', '-ac', '2', outputPath);
+
+  try {
+    execFileSync('ffmpeg', args, { stdio: 'pipe' });
   } catch (e) {
-    console.warn('Bass boost skipped, using original audio:', e.stderr?.toString().slice(-300));
-    fs.copyFileSync(inputPath, outputPath);
+    console.warn('Audio filter skipped, using plain audio:', e.stderr?.toString().slice(-300));
+    const fallbackArgs = ['-y', '-i', inputPath, '-vn'];
+    if (maxSeconds > 0) fallbackArgs.push('-t', String(maxSeconds));
+    fallbackArgs.push('-ar', '44100', '-ac', '2', outputPath);
+    execFileSync('ffmpeg', fallbackArgs, { stdio: 'pipe' });
   }
 }
 
@@ -466,8 +471,8 @@ function getAudioDuration(filePath) {
   return dur;
 }
 
-function decodePcmSamples(audioPath) {
-  const pcmPath = path.join(TMP_DIR, 'audio.pcm');
+function decodePcmSamples(audioPath, tag = 'slot') {
+  const pcmPath = path.join(TMP_DIR, `audio_${tag}.pcm`);
   execFileSync(
     'ffmpeg',
     ['-y', '-i', audioPath, '-ac', '1', '-ar', '44100', '-f', 'f32le', pcmPath],
@@ -1163,18 +1168,18 @@ window.renderFrame = (bars, bass, t) => {
 </html>`;
 }
 
-async function renderVideo(audioPath, outputPath, cfg, trackTitle, duration, isLongMode) {
-  const samples = decodePcmSamples(audioPath);
+async function renderVideo(audioPath, outputPath, cfg, trackTitle, duration, isLongMode, slotMode) {
+  const samples = decodePcmSamples(audioPath, slotMode);
   const totalFrames = Math.ceil(duration * FPS);
   const barCount = cfg.spectrumConfig.barCount;
 
-  const renderW = isLongMode ? 1280 : cfg.width;
-  const renderH = isLongMode ? 720 : cfg.height;
+  const renderW = isLongMode ? 1280 : 1080;
+  const renderH = isLongMode ? 720 : 1920;
 
   console.log(
     isLongMode
-      ? `LONG VIDEO MODE (>60s: ${duration.toFixed(1)}s) | Auto Song Artwork + Full-Screen Motion Edit | 1920x1080`
-      : `SHORTS/TEMPLATE MODE (${duration.toFixed(1)}s) | Template: ${cfg.templateName} (${cfg.spectrumStyle}) | ${renderW}x${renderH}`
+      ? `LONG VIDEO MODE (${duration.toFixed(1)}s) | Auto Song Artwork + Full-Screen Motion Edit | 1920x1080`
+      : `SHORTS MODE (${duration.toFixed(1)}s) | Template: ${cfg.templateName} (${cfg.spectrumStyle}) | ${renderW}x${renderH}`
   );
 
   let bgDataUrl = '';
@@ -1281,7 +1286,7 @@ async function renderVideo(audioPath, outputPath, cfg, trackTitle, duration, isL
       if (!ffmpeg.stdin.write(jpg)) {
         await new Promise((r) => ffmpeg.stdin.once('drain', r));
       }
-      if (f % 150 === 0) console.log(`Progress: ${Math.round((f / totalFrames) * 100)}%`);
+      if (f % 150 === 0) console.log(`[${slotMode.toUpperCase()}] Progress: ${Math.round((f / totalFrames) * 100)}%`);
     }
 
     ffmpeg.stdin.end();
@@ -1291,11 +1296,13 @@ async function renderVideo(audioPath, outputPath, cfg, trackTitle, duration, isL
   }
 }
 
-async function main() {
-  let trackName = 'unknown';
-  let templateId = 'phonk-wings';
+async function runSingleSlot(slotMode) {
+  let trackName = `unknown (${slotMode})`;
+  let templateId = slotMode === 'short' ? 'phonk-wings' : 'auto-long-phonk-edit';
 
   try {
+    console.log(`\n========== STARTING ${slotMode.toUpperCase()} SLOT ==========`);
+
     const { data: settingsRow } = await supabase
       .from('settings')
       .select('config')
@@ -1306,69 +1313,81 @@ async function main() {
     const baseCfg = normalizeConfig(rawConfig);
     templateId = baseCfg.templateName || baseCfg.templateId;
 
-    const boostedAudio = path.join(TMP_DIR, 'boosted.wav');
-    const localVideo = path.join(TMP_DIR, 'output.mp4');
+    const boostedAudio = path.join(TMP_DIR, `boosted_${slotMode}.wav`);
+    const localVideo = path.join(TMP_DIR, `output_${slotMode}.mp4`);
 
     let rawAudio = '';
     let cleanTitle = '';
     let driveFileToMove = null;
 
-    // 1) Pehle Google Drive ke Docs / .txt files mein naya YouTube link dhundo
-    const nextLink = await getNextYoutubeLinkFromDrive();
+    // 1) Slot ke hisaab se Google Drive Doc se naya YouTube link dhundo
+    const nextLink = await getNextYoutubeLinkFromDrive(slotMode);
 
     if (nextLink) {
-      console.log(`Found new YouTube link in "${nextLink.sourceFile.name}": ${nextLink.ytUrl}`);
-      const { mp3Path, ytTitle } = downloadYoutubeAudioAsMp3(nextLink.ytUrl, nextLink.ytId);
+      console.log(
+        `[${slotMode.toUpperCase()}] Found new YouTube link in "${nextLink.sourceFile.name}": ${nextLink.ytUrl}`
+      );
+      const { mp3Path, ytTitle } = downloadYoutubeAudioAsMp3(nextLink.ytUrl, nextLink.ytId, slotMode);
       rawAudio = mp3Path;
       cleanTitle = ytTitle
         .replace(/#shorts/gi, '')
         .replace(/\s+/g, ' ')
         .trim();
-      trackName = `${cleanTitle} [${nextLink.ytId}]`;
+      trackName = `${cleanTitle} [${nextLink.ytId}:${slotMode}]`;
       if (nextLink.isSingleLinkFile) {
         driveFileToMove = nextLink.sourceFile;
       }
-    } else {
-      // 2) Agar koi naya YouTube link nahi mila, to purane tarike se audio file check karo
+    } else if (slotMode === 'long') {
+      // 2) Long slot mein agar link nahi mila, to purane tarike se Drive audio file check karo
       const audioFile = await getNextAudioFile();
       if (!audioFile) {
-        console.log('Music-Queue mein koi naya YouTube link ya audio file nahi mili.');
+        console.log('[LONG] Music-Queue mein koi naya Long YouTube link ya audio file nahi mili.');
         return;
       }
       trackName = audioFile.name;
       cleanTitle = path.parse(audioFile.name).name.replace(/[_-]+/g, ' ').trim();
       const ext = path.extname(audioFile.name) || '.mp3';
-      rawAudio = path.join(TMP_DIR, `raw${ext}`);
-      console.log(`Downloading audio from Drive: ${audioFile.name}`);
+      rawAudio = path.join(TMP_DIR, `raw_${slotMode}${ext}`);
+      console.log(`[LONG] Downloading audio from Drive: ${audioFile.name}`);
       await downloadDriveFile(audioFile.id, rawAudio);
       driveFileToMove = audioFile;
+    } else {
+      console.log(
+        '[SHORT] Music-Queue mein "shorts" naam ka Google Doc (ya naya Short YouTube link) nahi mila.'
+      );
+      return;
     }
 
-    processAudio(rawAudio, boostedAudio, baseCfg);
+    // Short slot ko hamesha <= 59s rakho taaki YouTube Short hi bane
+    const maxSec = slotMode === 'short' ? 59 : 0;
+    processAudio(rawAudio, boostedAudio, baseCfg, maxSec);
     const duration = getAudioDuration(boostedAudio);
 
-    const isLongMode = duration > 60 && baseCfg.longVideoMode?.enabled !== false;
+    const isLongMode = slotMode === 'long' && baseCfg.longVideoMode?.enabled !== false;
 
     let pickedViz = null;
     let effectiveRaw = rawConfig;
     if (!isLongMode) {
       pickedViz = pickNextVizFromPool(rawConfig);
       if (pickedViz) {
+        const activeCount = rawConfig.vizPool.filter((v) => v && v.enabled !== false).length;
         console.log(
-          `Auto-selected Short .viz template [${pickedViz.selectedIdx + 1}/${rawConfig.vizPool.filter((v) => v && v.enabled !== false).length}]: ${pickedViz.name} (mode: ${pickedViz.mode})`
+          `[SHORT] Auto-selected .viz template [${pickedViz.selectedIdx + 1}/${activeCount}]: ${pickedViz.name} (mode: ${pickedViz.mode})`
         );
         effectiveRaw = mergeVizTemplate(rawConfig, pickedViz.item);
+      } else {
+        effectiveRaw = { ...rawConfig, aspectRatio: '9:16' };
       }
     }
 
     const cfg = normalizeConfig(effectiveRaw);
     templateId = isLongMode ? 'auto-long-phonk-edit' : pickedViz?.name || cfg.templateName || cfg.templateId;
 
-    await renderVideo(boostedAudio, localVideo, cfg, cleanTitle, duration, isLongMode);
+    await renderVideo(boostedAudio, localVideo, cfg, cleanTitle, duration, isLongMode, slotMode);
 
-    const isShort = !isLongMode && cfg.aspectRatio === '9:16' && duration <= 60;
+    const isShort = !isLongMode;
     const ytTitle = isShort ? `${cleanTitle} #Shorts` : `${cleanTitle} (Phonk Bass Boosted)`;
-    console.log(`Uploading to YouTube (${YOUTUBE_PRIVACY}): ${ytTitle}`);
+    console.log(`[${slotMode.toUpperCase()}] Uploading to YouTube (${YOUTUBE_PRIVACY}): ${ytTitle}`);
 
     const uploadRes = await youtube.videos.insert({
       part: ['snippet', 'status'],
@@ -1390,7 +1409,7 @@ async function main() {
 
     const videoId = uploadRes.data.id;
     const youtubeUrl = `https://youtu.be/${videoId}`;
-    console.log(`Uploaded successfully: ${youtubeUrl}`);
+    console.log(`[${slotMode.toUpperCase()}] Uploaded successfully: ${youtubeUrl}`);
 
     if (driveFileToMove) {
       await drive.files.update({
@@ -1414,7 +1433,7 @@ async function main() {
         },
       };
       await supabase.from('settings').update({ config: updatedConfig }).eq('id', 1);
-      console.log(`Updated vizRotation pointer -> lastUsed: ${pickedViz.name}`);
+      console.log(`[SHORT] Updated vizRotation pointer -> lastUsed: ${pickedViz.name}`);
     }
 
     await supabase.from('uploads_log').insert({
@@ -1424,15 +1443,33 @@ async function main() {
       youtube_url: youtubeUrl,
     });
 
-    console.log('Done! Video uploaded & logged to Supabase.');
+    console.log(`[${slotMode.toUpperCase()}] Done! Logged to Supabase.`);
   } catch (err) {
-    console.error('Automation failed:', err);
+    console.error(`[${slotMode.toUpperCase()}] Automation failed:`, err);
     await supabase.from('uploads_log').insert({
       track_name: trackName,
       template_id: templateId,
       status: `failed: ${String(err.message || err).slice(0, 180)}`,
       youtube_url: null,
     });
+    throw err;
+  }
+}
+
+async function main() {
+  const mode = String(UPLOAD_MODE || 'long').trim().toLowerCase();
+  const slots = mode === 'both' ? ['short', 'long'] : mode === 'short' ? ['short'] : ['long'];
+
+  let hadError = false;
+  for (const slot of slots) {
+    try {
+      await runSingleSlot(slot);
+    } catch {
+      hadError = true;
+    }
+  }
+
+  if (hadError) {
     process.exit(1);
   }
 }
