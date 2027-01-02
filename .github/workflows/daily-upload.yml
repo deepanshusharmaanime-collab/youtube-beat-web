@@ -1,9 +1,18 @@
 name: Daily AutoBeat YouTube Upload
 
 on:
-  # Exact 7:00 PM IST cron-job.org se trigger hoga
+  # Exact timings cron-job.org se trigger hongi (1 Short + 1 Long)
   workflow_dispatch:
     inputs:
+      mode:
+        description: 'Kaunsi video upload karni hai (short, long, ya both)'
+        required: false
+        default: 'long'
+        type: choice
+        options:
+          - short
+          - long
+          - both
       privacy:
         description: 'YouTube Video Privacy'
         required: false
@@ -57,5 +66,6 @@ jobs:
           GOOGLE_CLIENT_SECRET: ${{ secrets.GOOGLE_CLIENT_SECRET }}
           GOOGLE_REFRESH_TOKEN: ${{ secrets.GOOGLE_REFRESH_TOKEN }}
           YOUTUBE_COOKIES: ${{ secrets.YOUTUBE_COOKIES }}
+          UPLOAD_MODE: ${{ github.event.inputs.mode || 'long' }}
           YOUTUBE_PRIVACY: public
         run: node automation/run.mjs
