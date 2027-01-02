@@ -346,6 +346,14 @@ function downloadYoutubeAudioAsMp3(ytUrl, ytId) {
 
   const baseArgs = [
     '--no-playlist',
+    '--js-runtimes',
+    'deno',
+    '--js-runtimes',
+    'node',
+    '--remote-components',
+    'ejs:github',
+    '-f',
+    'bestaudio/best',
     '-x',
     '--audio-format',
     'mp3',
@@ -366,10 +374,10 @@ function downloadYoutubeAudioAsMp3(ytUrl, ytId) {
   try {
     execFileSync('yt-dlp', [...baseArgs, ytUrl], { stdio: 'inherit' });
   } catch {
-    console.warn('Default yt-dlp client failed — retrying with android_vr/mweb client...');
+    console.warn('Default yt-dlp client failed — retrying with tv/web_safari client...');
     execFileSync(
       'yt-dlp',
-      [...baseArgs, '--extractor-args', 'youtube:player_client=android_vr,mweb,web', ytUrl],
+      [...baseArgs, '--extractor-args', 'youtube:player_client=tv,web_safari,web', ytUrl],
       { stdio: 'inherit' }
     );
   }
