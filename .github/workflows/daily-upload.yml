@@ -28,12 +28,16 @@ jobs:
         with:
           node-version: 22
 
+      - name: Setup Deno (for yt-dlp YouTube JS solver)
+        uses: denoland/setup-deno@v2
+
       - name: Install FFmpeg & yt-dlp
         run: |
           command -v ffmpeg >/dev/null 2>&1 || (sudo apt-get update && sudo apt-get install -y ffmpeg)
-          sudo curl -L https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp -o /usr/local/bin/yt-dlp
+          sudo curl -L https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp_linux -o /usr/local/bin/yt-dlp
           sudo chmod a+rx /usr/local/bin/yt-dlp
           yt-dlp --version
+          deno --version
 
       - name: Install dependencies
         run: |
