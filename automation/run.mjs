@@ -13,6 +13,7 @@ const {
   GOOGLE_CLIENT_ID,
   GOOGLE_CLIENT_SECRET,
   GOOGLE_REFRESH_TOKEN,
+  YOUTUBE_COOKIES = '',
   YOUTUBE_PRIVACY = 'public',
 } = process.env;
 
@@ -201,7 +202,7 @@ function cleanSearchQuery(trackTitle) {
   return (
     trackTitle
       .replace(
-        /\b(slowed|reverb|super slowed|ultra slowed|sped up|bass boosted|official|audio|video|lyrics|phonk|brazilian funk|funk|remix|edit|hq|hd|4k|2024|2025|2026|2027|1min|full)\b/gi,
+        /\b(slowed|reverb|super slowed|ultra slowed|sped up|bass boosted|official|audio|video|lyrics|phonk|brazilian funk|funk|remix|edit|hq|hd|4k|2024|2025|2026|2027|1min|full|shorts)\b/gi,
         ' '
       )
       .replace(/[\(\[\{].*?[\)\]\}]/g, ' ')
@@ -261,6 +262,131 @@ async function fetchSongArtworkByName(trackTitle, fallbackBgUrl) {
 
   console.log('Using fallback website background image.');
   return await fetchAsDataUrl(fallbackBgUrl);
+}
+
+async function readDriveTextFile(file) {
+  if (file.mimeType === 'application/vnd.google-apps.document') {
+    const res = await drive.files.export(
+      { fileId: file.id, mimeType: 'text/plain' },
+      { responseType: 'arraybuffer' }
+    );
+    return Buffer.from(res.data).toString('utf8');
+  }
+  const res = await drive.files.get(
+    { fileId: file.id, alt: 'media' },
+    { responseType: 'arraybuffer' }
+  );
+  return Buffer.from(res.data).toString('utf8');
+}
+
+function extractYoutubeIds(text) {
+  const regex =
+    /(?:https?:\/\/)?(?:www\.|m\.|music\.)?(?:youtube\.com\/(?:watch\?[^\s"'<>]*?v=|shorts\/|embed\/)|youtu\.be\/)([A-Za-z0-9_-]{11})/gi;
+  const ids = [];
+  const seen = new Set();
+  for (const match of String(text || '').matchAll(regex)) {
+    const id = match[1];
+    if (id && !seen.has(id)) {
+      seen.add(id);
+      ids.push(id);
+    }
+  }
+  return ids;
+}
+
+async function getUploadedYoutubeIds() {
+  const { data } = await supabase
+    .from('uploads_log')
+    .select('track_name')
+    .eq('status', 'uploaded');
+  const used = new Set();
+  for (const row of data || []) {
+    const m = String(row.track_name || '').match(/\[([A-Za-z0-9_-]{11})\]/);
+    if (m) used.add(m[1]);
+  }
+  return used;
+}
+
+async function getNextYoutubeLinkFromDrive() {
+  const res = await drive.files.list({
+    q: `'${DRIVE_QUEUE_FOLDER_ID}' in parents and trashed = false and (mimeType = 'application/vnd.google-apps.document' or mimeType = 'text/plain' or name contains '.txt')`,
+    orderBy: 'createdTime asc',
+    pageSize: 20,
+    fields: 'files(id, name, mimeType)',
+  });
+  const files = res.data.files || [];
+  if (files.length === 0) return null;
+
+  const usedIds = await getUploadedYoutubeIds();
+  for (const file of files) {
+    try {
+      const content = await readDriveTextFile(file);
+      const ids = extractYoutubeIds(content);
+      const nextId = ids.find((id) => !usedIds.has(id));
+      if (nextId) {
+        return {
+          ytId: nextId,
+          ytUrl: `https://www.youtube.com/watch?v=${nextId}`,
+          sourceFile: file,
+          isSingleLinkFile: ids.length === 1 && !/link|queue|list/i.test(file.name),
+        };
+      }
+    } catch (e) {
+      console.warn(`Could not read link file "${file.name}":`, e.message);
+    }
+  }
+  return null;
+}
+
+function downloadYoutubeAudioAsMp3(ytUrl, ytId) {
+  const outTemplate = path.join(TMP_DIR, `yt_${ytId}.%(ext)s`);
+  const mp3Path = path.join(TMP_DIR, `yt_${ytId}.mp3`);
+  const infoPath = path.join(TMP_DIR, `yt_${ytId}.info.json`);
+  const cookiesPath = path.join(TMP_DIR, 'cookies.txt');
+
+  const baseArgs = [
+    '--no-playlist',
+    '-x',
+    '--audio-format',
+    'mp3',
+    '--audio-quality',
+    '0',
+    '--write-info-json',
+    '-o',
+    outTemplate,
+  ];
+
+  if (YOUTUBE_COOKIES && YOUTUBE_COOKIES.trim()) {
+    fs.writeFileSync(cookiesPath, `${YOUTUBE_COOKIES.trim()}\n`, 'utf8');
+    baseArgs.push('--cookies', cookiesPath);
+    console.log('Using YOUTUBE_COOKIES secret for yt-dlp.');
+  }
+
+  console.log(`Downloading YouTube audio as MP3: ${ytUrl}`);
+  try {
+    execFileSync('yt-dlp', [...baseArgs, ytUrl], { stdio: 'inherit' });
+  } catch {
+    console.warn('Default yt-dlp client failed — retrying with android_vr/mweb client...');
+    execFileSync(
+      'yt-dlp',
+      [...baseArgs, '--extractor-args', 'youtube:player_client=android_vr,mweb,web', ytUrl],
+      { stdio: 'inherit' }
+    );
+  }
+
+  if (!fs.existsSync(mp3Path)) {
+    throw new Error('yt-dlp MP3 file generate nahi kar paya');
+  }
+
+  let ytTitle = `Phonk Track ${ytId}`;
+  if (fs.existsSync(infoPath)) {
+    try {
+      const info = JSON.parse(fs.readFileSync(infoPath, 'utf8'));
+      if (info?.title) ytTitle = String(info.title).trim();
+    } catch {}
+  }
+
+  return { mp3Path, ytTitle };
 }
 
 async function getNextAudioFile() {
@@ -1172,21 +1298,43 @@ async function main() {
     const baseCfg = normalizeConfig(rawConfig);
     templateId = baseCfg.templateName || baseCfg.templateId;
 
-    const audioFile = await getNextAudioFile();
-    if (!audioFile) {
-      console.log('Music-Queue folder khali hai — aaj upload karne ke liye koi audio nahi mili.');
-      return;
-    }
-
-    trackName = audioFile.name;
-    const cleanTitle = path.parse(audioFile.name).name.replace(/[_-]+/g, ' ').trim();
-    const ext = path.extname(audioFile.name) || '.mp3';
-    const rawAudio = path.join(TMP_DIR, `raw${ext}`);
     const boostedAudio = path.join(TMP_DIR, 'boosted.wav');
     const localVideo = path.join(TMP_DIR, 'output.mp4');
 
-    console.log(`Downloading from Drive: ${audioFile.name}`);
-    await downloadDriveFile(audioFile.id, rawAudio);
+    let rawAudio = '';
+    let cleanTitle = '';
+    let driveFileToMove = null;
+
+    // 1) Pehle Google Drive ke Docs / .txt files mein naya YouTube link dhundo
+    const nextLink = await getNextYoutubeLinkFromDrive();
+
+    if (nextLink) {
+      console.log(`Found new YouTube link in "${nextLink.sourceFile.name}": ${nextLink.ytUrl}`);
+      const { mp3Path, ytTitle } = downloadYoutubeAudioAsMp3(nextLink.ytUrl, nextLink.ytId);
+      rawAudio = mp3Path;
+      cleanTitle = ytTitle
+        .replace(/#shorts/gi, '')
+        .replace(/\s+/g, ' ')
+        .trim();
+      trackName = `${cleanTitle} [${nextLink.ytId}]`;
+      if (nextLink.isSingleLinkFile) {
+        driveFileToMove = nextLink.sourceFile;
+      }
+    } else {
+      // 2) Agar koi naya YouTube link nahi mila, to purane tarike se audio file check karo
+      const audioFile = await getNextAudioFile();
+      if (!audioFile) {
+        console.log('Music-Queue mein koi naya YouTube link ya audio file nahi mili.');
+        return;
+      }
+      trackName = audioFile.name;
+      cleanTitle = path.parse(audioFile.name).name.replace(/[_-]+/g, ' ').trim();
+      const ext = path.extname(audioFile.name) || '.mp3';
+      rawAudio = path.join(TMP_DIR, `raw${ext}`);
+      console.log(`Downloading audio from Drive: ${audioFile.name}`);
+      await downloadDriveFile(audioFile.id, rawAudio);
+      driveFileToMove = audioFile;
+    }
 
     processAudio(rawAudio, boostedAudio, baseCfg);
     const duration = getAudioDuration(boostedAudio);
@@ -1236,12 +1384,14 @@ async function main() {
     const youtubeUrl = `https://youtu.be/${videoId}`;
     console.log(`Uploaded successfully: ${youtubeUrl}`);
 
-    await drive.files.update({
-      fileId: audioFile.id,
-      addParents: DRIVE_DONE_FOLDER_ID,
-      removeParents: DRIVE_QUEUE_FOLDER_ID,
-      fields: 'id, parents',
-    });
+    if (driveFileToMove) {
+      await drive.files.update({
+        fileId: driveFileToMove.id,
+        addParents: DRIVE_DONE_FOLDER_ID,
+        removeParents: DRIVE_QUEUE_FOLDER_ID,
+        fields: 'id, parents',
+      });
+    }
 
     if (pickedViz) {
       const updatedConfig = {
@@ -1266,7 +1416,7 @@ async function main() {
       youtube_url: youtubeUrl,
     });
 
-    console.log('Done! Audio moved to Music-Done & logged to Supabase.');
+    console.log('Done! Video uploaded & logged to Supabase.');
   } catch (err) {
     console.error('Automation failed:', err);
     await supabase.from('uploads_log').insert({
